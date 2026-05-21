@@ -46,7 +46,7 @@ logger = logging.getLogger("dataagentx.ml")
 TRAIN_RATIO  = 0.8
 CV_SPLITS    = 5
 OVERFIT_HARD = 0.30   # only reject truly catastrophic overfit
-MIN_TEST     = 10
+MIN_TEST     = 5
 
 # Columns that are ALWAYS leakage — derived FROM the target mathematically
 _DERIVED_LEAKY = {
