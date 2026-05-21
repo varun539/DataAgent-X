@@ -1,0 +1,27 @@
+import { NextResponse } from "next/dist/server/web/spec-extension/response";
+import { NextRequest } from "next/server";
+
+export async function GET(req: NextRequest) {
+  // 1. Get the store name the user typed in (e.g., "my-store.myshopify.com")
+  const url = new URL(req.url);
+  const shop = url.searchParams.get("shop");
+
+  if (!shop) {
+    return NextResponse.json({ error: "Missing shop parameter. Please provide your Shopify store URL." }, { status: 400 });
+  }
+
+  // 2. Build the official Shopify login URL
+  const clientId = process.env.NEXT_PUBLIC_SHOPIFY_CLIENT_ID;
+  const scopes = "read_orders,read_products,read_customers";
+  
+  // We use localhost for testing. When going live, we will change this to your Vercel URL!
+  const redirectUri = "http://localhost:3000/api/shopify/callback"; 
+
+  // A random string for security (prevents cross-site forgery)
+  const nonce = Math.random().toString(36).substring(7);
+
+  const shopifyAuthUrl = `https://${shop}/admin/oauth/authorize?client_id=${clientId}&scope=${scopes}&redirect_uri=${redirectUri}&state=${nonce}`;
+
+  // 3. Send the user to the Shopify approval screen
+  return NextResponse.redirect(shopifyAuthUrl);
+}

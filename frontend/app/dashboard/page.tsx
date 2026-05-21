@@ -1,0 +1,909 @@
+"use client";
+
+import {
+  useEffect, useState,
+  type ChangeEvent, type ReactNode,
+} from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+
+import AICopilot from "@/components/AICopilot";
+import VipCustomers from "@/components/VipCustomers";
+import ExecutiveSummary from "@/components/ExecutiveSummary";
+import ReportsSidebar from "@/components/ReportsSidebar";
+import MoneyLeaks from "@/components/MoneyLeaks";
+import CustomerRisk from "@/components/CustomerRisk";
+import ForecastChart from "@/components/ForecastChart";
+import KPIcard from "@/components/KPIcard";
+import DownloadReport from "@/components/DownloadReport";
+
+import {
+  AlertTriangle, ChevronRight, Download, Loader2,
+  Play, RefreshCw, Store, TrendingUp, UploadCloud,
+  Zap, Users, Shield, Activity, LogOut,
+} from "lucide-react";
+
+import { supabase } from "@/lib/supabase";
+
+// ─────────────────────────────────────────────
+// TYPES
+// ─────────────────────────────────────────────
+interface ReportMeta {
+  id: string;
+  shop: string;
+  report_type?: string;
+  created_at: string;
+  forecast?: number;
+  health_score?: number;
+  repeat_rate?: number;
+  high_risk_customers?: number;
+  ai_summary?: string;
+}
+
+interface AnalysisResult {
+  session_id?: string;
+  ai_summary?: string;
+  forecast?: number[];
+  forecast_upper?: number[];
+  forecast_lower?: number[];
+  forecast_dates?: string[];
+  forecast_growth?: number;
+  forecast_confidence?: "high" | "medium" | "low";
+  monthly_revenue_forecast?: number;
+  average_order_value?: number;
+  predicted_churn_risk?: number;
+  repeat_customer_rate?: number;
+  customer_health_score?: number;
+  money_leaks?: Array<{ severity: string; title: string; message: string }>;
+  customer_segments?: {
+    risky: Array<{ id: string; score: number; reason: string; inactive_days?: number }>;
+    loyal: Array<{ id: string; total_spend: number; orders: number; vip_score?: number }>;
+  };
+  feature_importance?: Array<[string, number] | { feature: string; importance: number }>;
+  retention_metrics?: {
+    repeat_customer_rate?: number;
+    high_risk_customers?: number;
+    vip_customers?: number;
+    customer_health_score?: number;
+  };
+  metrics?: any;
+}
+
+// ─────────────────────────────────────────────
+// DESIGN ATOMS
+// ─────────────────────────────────────────────
+
+function Card({ children, className = "", onClick }: {
+  children: ReactNode; className?: string; onClick?: () => void;
+}) {
+  return (
+    <div
+      onClick={onClick}
+      className={`
+        relative bg-[#0d0d14] border border-white/[0.06]
+        rounded-2xl p-6 overflow-hidden
+        transition-all duration-300
+        hover:border-white/[0.10] hover:shadow-xl hover:shadow-black/40
+        ${onClick ? "cursor-pointer" : ""}
+        ${className}
+      `}
+    >
+      {/* Subtle inner glow top */}
+      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/10 to-transparent" />
+      {children}
+    </div>
+  );
+}
+
+function Badge({ children, color = "indigo" }: {
+  children: ReactNode;
+  color?: "indigo" | "red" | "amber" | "emerald" | "slate";
+}) {
+  const map: Record<string, string> = {
+    indigo:  "bg-indigo-500/10 text-indigo-400 border-indigo-500/20",
+    red:     "bg-red-500/10 text-red-400 border-red-500/20",
+    amber:   "bg-amber-500/10 text-amber-400 border-amber-500/20",
+    emerald: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+    slate:   "bg-white/5 text-slate-400 border-white/10",
+  };
+  return (
+    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] uppercase tracking-widest font-bold border ${map[color]}`}>
+      {children}
+    </span>
+  );
+}
+
+// ─────────────────────────────────────────────
+// SKELETON
+// ─────────────────────────────────────────────
+function Pulse({ className = "" }: { className?: string }) {
+  return <div className={`animate-pulse bg-white/[0.04] rounded-xl ${className}`} />;
+}
+
+function DashboardSkeleton() {
+  return (
+    <div className="space-y-6">
+      <Pulse className="h-28 w-full rounded-2xl" />
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        {[...Array(4)].map((_, i) => <Pulse key={i} className="h-36 rounded-2xl" />)}
+      </div>
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <Pulse className="xl:col-span-2 h-80 rounded-2xl" />
+        <Pulse className="h-80 rounded-2xl" />
+      </div>
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        {[...Array(4)].map((_, i) => <Pulse key={i} className="h-32 rounded-2xl" />)}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Pulse className="h-64 rounded-2xl" />
+        <Pulse className="h-64 rounded-2xl" />
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// KPI CARD
+// ─────────────────────────────────────────────
+function KpiCard({ label, value, prefix = "", suffix = "", icon: Icon, accentColor, sublabel, trend }: {
+  label: string; value: string | number;
+  prefix?: string; suffix?: string; icon: any;
+  accentColor: string; sublabel?: string; trend?: "up" | "down" | "neutral";
+}) {
+  const trendColor = trend === "up" ? "text-emerald-400" : trend === "down" ? "text-red-400" : "text-slate-500";
+  return (
+    <Card className="flex flex-col justify-between min-h-[150px] group">
+      <div className="flex items-center justify-between">
+        <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${accentColor} bg-current/10`}
+          style={{ backgroundColor: "rgba(99,102,241,0.08)" }}>
+          <Icon size={18} className={accentColor} />
+        </div>
+        {trend && (
+          <ChevronRight
+            size={14}
+            className={`${trendColor} ${trend === "up" ? "-rotate-45" : trend === "down" ? "rotate-45" : ""} transition-transform`}
+          />
+        )}
+      </div>
+      <div className="mt-3">
+        <p className="text-slate-500 text-[10px] uppercase font-bold tracking-widest mb-1">{label}</p>
+        <h3 className="text-2xl font-black text-white tabular-nums">
+          {prefix}{typeof value === "number" ? value.toLocaleString() : value}{suffix}
+        </h3>
+        {sublabel && <p className="text-[11px] text-slate-600 mt-1 leading-tight">{sublabel}</p>}
+      </div>
+    </Card>
+  );
+}
+
+// ─────────────────────────────────────────────
+// GROWTH DRIVERS
+// ─────────────────────────────────────────────
+function GrowthDrivers({ features }: { features: AnalysisResult["feature_importance"] }) {
+  const items = (features || []).slice(0, 5);
+  if (!items.length) return null;
+
+  const colors = [
+    "bg-indigo-500", "bg-violet-500", "bg-purple-500",
+    "bg-fuchsia-500", "bg-pink-500",
+  ];
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h3 className="text-base font-bold text-white">Growth Drivers</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">Top factors controlling revenue</p>
+        </div>
+        <Badge color="indigo">AI Ranked</Badge>
+      </div>
+      <div className="space-y-4">
+        {items.map((item, i) => {
+          const name = Array.isArray(item) ? item[0] : item?.feature || "Unknown";
+          const val  = Array.isArray(item) ? Number(item[1]) : Number(item?.importance || 0);
+          const pct  = Math.min(val * 100, 100);
+          return (
+            <div key={i}>
+              <div className="flex justify-between items-center mb-1.5">
+                <span className="text-[12px] text-slate-300 font-medium capitalize">
+                  {name.replace(/_/g, " ")}
+                </span>
+                <span className="text-[12px] font-black text-white tabular-nums">{pct.toFixed(1)}%</span>
+              </div>
+              <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${pct}%` }}
+                  transition={{ duration: 0.8, delay: i * 0.1, ease: "easeOut" }}
+                  className={`h-full ${colors[i]} rounded-full`}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+// ─────────────────────────────────────────────
+// COMPARISON PANEL
+// ─────────────────────────────────────────────
+function ComparePanel({ current, previous }: { current: AnalysisResult; previous: AnalysisResult | null }) {
+  if (!previous) {
+    return (
+      <Card className="flex flex-col items-center justify-center text-center py-12 min-h-[160px]">
+        <Activity size={28} className="text-slate-700 mb-3" />
+        <p className="text-slate-500 text-sm font-medium">Run one more analysis to unlock week-over-week comparison.</p>
+      </Card>
+    );
+  }
+
+  const metrics = [
+    {
+      label: "Revenue Forecast",
+      curr: current.monthly_revenue_forecast ?? 0,
+      prev: previous.monthly_revenue_forecast ?? 0,
+      fmt: (v: number) => `₹${v.toLocaleString()}`,
+      goodIfPositive: true,
+    },
+    {
+      label: "Churn Risk",
+      curr: current.predicted_churn_risk ?? 0,
+      prev: previous.predicted_churn_risk ?? 0,
+      fmt: (v: number) => `${v.toFixed(1)}%`,
+      goodIfPositive: false,
+    },
+    {
+      label: "Repeat Rate",
+      curr: current.repeat_customer_rate ?? 0,
+      prev: previous.repeat_customer_rate ?? 0,
+      fmt: (v: number) => `${v.toFixed(1)}%`,
+      goodIfPositive: true,
+    },
+  ];
+
+  return (
+    <Card>
+      <div className="flex items-center justify-between mb-5">
+        <div>
+          <h3 className="text-base font-bold text-white">Period Comparison</h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">Current vs previous report</p>
+        </div>
+        <Badge color="slate">Trend View</Badge>
+      </div>
+      <div className="grid grid-cols-3 gap-3">
+        {metrics.map(({ label, curr, prev, fmt, goodIfPositive }) => {
+          const delta = curr - prev;
+          const isGood = goodIfPositive ? delta >= 0 : delta <= 0;
+          const deltaColor = Math.abs(delta) < 0.01 ? "text-slate-500" : isGood ? "text-emerald-400" : "text-red-400";
+          return (
+            <div key={label} className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.04]">
+              <p className="text-[10px] uppercase font-bold tracking-widest text-slate-500 mb-2">{label}</p>
+              <p className="text-lg font-black text-white">{fmt(curr)}</p>
+              <p className={`text-[11px] font-bold mt-1 ${deltaColor}`}>
+                {delta >= 0 ? "+" : ""}{fmt(delta)}
+              </p>
+              <p className="text-[10px] text-slate-600 mt-0.5">
+                from {fmt(prev)}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+// ─────────────────────────────────────────────
+// EMPTY STATE
+// ─────────────────────────────────────────────
+function EmptyState({ onConnect, onFileSelect, hasStore }: {
+  onConnect: () => void;
+  onFileSelect: (e: ChangeEvent<HTMLInputElement>) => void;
+  hasStore: boolean;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 24 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="flex flex-col items-center justify-center min-h-[60vh] text-center px-4"
+    >
+      {/* Glow orb */}
+      <div className="relative mb-8">
+        <div className="absolute inset-0 bg-indigo-500/20 blur-3xl rounded-full scale-150" />
+        <div className="relative w-20 h-20 bg-indigo-500/10 border border-indigo-500/20 rounded-3xl flex items-center justify-center">
+          <TrendingUp size={36} className="text-indigo-400" />
+        </div>
+      </div>
+
+      
+      <h3 className="text-2xl font-black text-white mb-2">
+        Start Your Analysis
+      </h3>
+        
+      <p className="text-slate-400 text-sm max-w-sm mb-10 leading-relaxed">
+        Connect your Shopify store or upload a CSV to unlock AI-powered revenue forecasting,
+        churn detection, and executive insights.
+      </p>
+
+      <div className="flex flex-col sm:flex-row gap-3">
+        <button
+          onClick={onConnect}
+          className="flex items-center gap-2 px-6 py-3 bg-white text-black font-black rounded-xl hover:scale-105 transition-transform text-sm"
+        >
+          <Store size={16} /> Connect Shopify
+        </button>
+        <label className="flex items-center gap-2 px-6 py-3 bg-white/5 border border-white/10 text-slate-300 font-bold rounded-xl hover:bg-white/8 transition-colors cursor-pointer text-sm">
+          <UploadCloud size={16} /> Upload CSV
+          <input type="file" accept=".csv" className="hidden" onChange={onFileSelect} />
+        </label>
+      </div>
+
+      {!hasStore && (
+        <p className="text-xs text-slate-600 mt-8">
+          First time? Connect a Shopify store to enable automatic syncing.
+        </p>
+      )}
+    </motion.div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// MAIN DASHBOARD
+// ─────────────────────────────────────────────
+export default function Dashboard() {
+  const router       = useRouter();
+  const searchParams = useSearchParams();
+  const oauthError   = searchParams.get("error");
+  const connected    = searchParams.get("connected");
+  const connectedShop = searchParams.get("shop");
+
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [user,             setUser]            = useState<any>(null);
+  const [reports,          setReports]         = useState<ReportMeta[]>([]);
+  const [selectedReport,   setSelectedReport]  = useState<AnalysisResult | null>(null);
+  const [comparisonReport, setComparisonReport]= useState<AnalysisResult | null>(null);
+  const [file,             setFile]            = useState<File | null>(null);
+  const [loading,          setLoading]         = useState(true);
+  const [syncing,          setSyncing]         = useState(false);
+  const [syncMessage,      setSyncMessage]     = useState("");
+  const [shopDomain,       setShopDomain]      = useState("");
+  const [stores,           setStores]          = useState<Array<{ shop: string; last_sync_at: string | null }>>([]);
+  const [analyzing,        setAnalyzing]       = useState(false);
+  const [jobId,            setJobId]           = useState("");
+
+  const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const userId   = user?.id || "";
+  const hasConnectedStore = stores.length > 0;
+
+  // Derived KPIs
+  const healthScore      = Number(selectedReport?.customer_health_score ?? selectedReport?.retention_metrics?.customer_health_score ?? 0);
+  const repeatRate       = Number(selectedReport?.repeat_customer_rate  ?? selectedReport?.retention_metrics?.repeat_customer_rate  ?? 0);
+  const churnRisk        = Number(selectedReport?.predicted_churn_risk  ?? 0);
+  const riskCount        = selectedReport?.customer_segments?.risky?.length || 0;
+  const vipCount         = selectedReport?.customer_segments?.loyal?.length || 0;
+  const forecastGrowth   = Number(selectedReport?.forecast_growth ?? 0);
+  const forecastConf     = selectedReport?.forecast_confidence ?? "medium";
+  const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
+
+  // API helpers
+  const _fetchReports = async (uid: string, limit = 20) => {
+    const res = await fetch(`${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`);
+    if (!res.ok) throw new Error("Failed to load reports");
+    return res.json();
+  };
+
+  const _fetchReport = async (reportId: string) => {
+    const res = await fetch(`${API_BASE}/analyze/report/${reportId}`);
+    if (!res.ok) throw new Error("Failed to load report");
+    return res.json();
+  };
+
+  const _pollSyncStatus = async (jobIdValue: string) => {
+    const res = await fetch(`${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`);
+    if (!res.ok) throw new Error("Poll failed");
+    return res.json();
+  };
+
+  const loadDashboard = async (uid: string) => {
+    if (!uid) return;
+    setLoading(true);
+    try {
+      const [reps, storeRes] = await Promise.all([
+        _fetchReports(uid),
+        fetch(`${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`),
+      ]);
+
+      const reportList = reps.reports || [];
+      setReports(reportList);
+
+      if (storeRes.ok) {
+        const s = await storeRes.json();
+        setStores(s.stores || []);
+      }
+
+      // ← ADD THIS — auto-load latest report
+      if (reportList.length > 0) {
+        const latest = await _fetchReport(reportList[0].id);
+        setSelectedReport(latest);
+        if (reportList.length > 1) {
+          const prev = await _fetchReport(reportList[1].id);
+          setComparisonReport(prev);
+        }
+      }
+
+    } catch (err) {
+      console.error("Dashboard load failed:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const openReport = async (reportId: string) => {
+    setLoading(true);
+    try {
+      const currentIndex = reports.findIndex(r => r.id === reportId);
+      const current = await _fetchReport(reportId);
+      setSelectedReport(current);
+      const prev = reports[currentIndex + 1];
+      if (prev?.id) {
+        setComparisonReport(await _fetchReport(prev.id));
+      } else {
+        setComparisonReport(null);
+      }
+    } catch (err) {
+      console.error("Failed to open report:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const getValidShop = () => {
+    const shop = shopDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+    return shop && shop.endsWith(".myshopify.com") ? shop : null;
+  };
+
+  const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (f?.name.endsWith(".csv")) setFile(f);
+    else alert("Please select a CSV file");
+  };
+
+  const analyzeFile = async () => {
+    if (!file || !userId) return;
+    setAnalyzing(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("user_id", userId);
+      const res = await fetch(`${API_BASE}/analyze/`, { method: "POST", body: fd });
+      
+      // ← ADD THIS for real error messages
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Upload failed");
+      }
+      
+      setFile(null);
+      await loadDashboard(userId);
+    } catch (err: any) {
+      console.error(err);
+      alert(`Analysis failed: ${err.message}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const connectShopify = () => {
+    const shop = getValidShop();
+    if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
+    window.location.assign(`/api/shopify/connect?shop=${encodeURIComponent(shop)}`);
+  };
+
+  const handleSync = async () => {
+    const shop = getValidShop() || stores[0]?.shop || null;
+    if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
+    setSyncing(true); setSyncMessage("Starting sync...");
+    try {
+      const res = await fetch(`${API_BASE}/shopify/sync?shop=${encodeURIComponent(shop)}`, { method: "POST" });
+      if (!res.ok) throw new Error("Sync failed");
+      const data = await res.json();
+      const syncJobId = data.job_id || data.jobId;
+      if (!syncJobId) throw new Error("Missing job id");
+      setJobId(syncJobId);
+      setSyncMessage("Analyzing your store...");
+      let done = false;
+      while (!done) {
+        const status = await _pollSyncStatus(syncJobId);
+        if (status.status === "completed") { await loadDashboard(userId); done = true; }
+        else if (status.status === "failed") throw new Error(status.error_message || "Sync failed");
+        else await new Promise(r => setTimeout(r, 3000));
+      }
+      setSyncMessage("Sync complete ✓");
+    } catch (err) {
+      console.error(err); setSyncMessage("Sync failed");
+    } finally {
+      setSyncing(false);
+      setTimeout(() => setSyncMessage(""), 2500);
+    }
+  };
+
+  const disconnectStore = async (shop: string) => {
+    if (!confirm(`Disconnect ${shop}?`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/shopify/disconnect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shop, user_id: user?.id }),
+      });
+      if (!res.ok) throw new Error("Disconnect failed");
+      setStores(prev => prev.filter(s => s.shop !== shop));
+    } catch (err) {
+      alert("Failed to disconnect store");
+    }
+  };
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    router.replace("/login");
+  };
+
+  // Auth
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      const { data } = await supabase.auth.getSession();
+      if (!mounted) return;
+      if (!data.session) { router.replace("/login"); return; }
+      setUser(data.session.user);
+
+      await loadDashboard(
+        data.session.user.id
+      );
+
+      setCheckingSession(false);
+
+    };
+
+    window.scrollTo({ top: 0, behavior: "instant" });
+    init();
+    const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return;
+      if (event === "SIGNED_OUT" || !session) { router.replace("/login"); return; }
+      if (event === "SIGNED_IN" && session) { setUser(session.user); await loadDashboard(session.user.id); }
+    });
+    return () => { mounted = false; sub.subscription.unsubscribe(); };
+  }, [router]);
+
+  if (checkingSession) {
+    return (
+      <main className="min-h-screen bg-[#070710] flex items-center justify-center">
+        <div className="w-12 h-12 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 animate-pulse" />
+      </main>
+    );
+  }
+
+  const userName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
+
+  return (
+    <div className="min-h-screen bg-[#070710] text-white flex font-sans">
+
+      {/* Ambient glows */}
+      <div className="pointer-events-none fixed inset-0 z-0">
+        <div className="absolute top-0 left-1/4 w-96 h-96 bg-indigo-600/8 rounded-full blur-[120px]" />
+        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-violet-600/6 rounded-full blur-[120px]" />
+      </div>
+
+      {/* ── SIDEBAR ── */}
+      <ReportsSidebar
+        reports={reports}
+        selectedReport={selectedReport}
+        openReport={openReport}
+        hasConnectedStore={hasConnectedStore}
+        handleLogout={handleLogout}
+      />
+
+      {/* ── MAIN ── */}
+      <main className="relative z-10 flex-1 overflow-y-auto">
+
+       
+       {/* ── TOPBAR ── */}
+        <header className="sticky top-0 z-30 bg-[#070710]/80 backdrop-blur-xl border-b border-white/[0.05] px-4 lg:px-8 py-3.5 flex items-center justify-between gap-4 flex-wrap">
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-white truncate">
+              {selectedReport ? "Store Intelligence" : `Welcome back, ${userName}`}
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {selectedReport ? "AI-powered business insights" : "Connect a store or upload data to begin"}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+
+            {/* Shopify connect bar */}
+            <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
+              <Store size={13} className="text-slate-500 flex-shrink-0" />
+              <input
+                type="text"
+                value={shopDomain}
+                onChange={e => setShopDomain(e.target.value)}
+                onKeyDown={e => e.key === "Enter" && connectShopify()}
+                placeholder="store.myshopify.com"
+                className="bg-transparent outline-none text-xs text-white placeholder:text-slate-600 w-44"
+              />
+              <button
+                onClick={connectShopify}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black transition-colors whitespace-nowrap"
+              >
+                Connect
+              </button>
+              <button
+                onClick={handleSync}
+                disabled={syncing}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black flex items-center gap-1.5 transition-colors"
+              >
+                <RefreshCw size={11} className={syncing ? "animate-spin" : ""} />
+                {syncing ? "Syncing" : "Sync"}
+              </button>
+            </div>
+
+            {/* ── NEW ANALYSIS BUTTON — clears report and shows upload screen ── */}
+            {selectedReport && (
+              <button
+                onClick={() => {
+                  setSelectedReport(null);
+                  setComparisonReport(null);
+                  setFile(null);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.06] hover:border-indigo-500/20 rounded-xl text-[11px] font-bold text-slate-400 hover:text-white transition-all"
+              >
+                <RefreshCw size={11} />
+                New Analysis
+              </button>
+            )}
+
+
+            {selectedReport && (
+              <DownloadReport
+                reportId={selectedReport.session_id || ""}
+                plan={userPlan}
+                onUpgradeClick={() => setShowUpgrade(true)}
+              />
+            )}
+
+            const [userPlan, setUserPlan] = useState("free");
+
+            const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
+            if (usageRes.ok) {
+              const u = await usageRes.json();
+              setUserPlan(u.plan);
+            }
+            {/* CSV upload */}
+            <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
+              <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
+                <UploadCloud size={13} />
+                {file ? file.name.slice(0, 16) + "…" : "Choose CSV"}
+                <input type="file" accept=".csv" className="hidden" onChange={handleFileSelect} />
+              </label>
+              {file && (
+                <button
+                  onClick={analyzeFile}
+                  disabled={analyzing}
+                  className="px-3 py-1.5 rounded-lg bg-white text-black text-[11px] font-black flex items-center gap-1.5 hover:bg-slate-200 disabled:opacity-50 transition-colors"
+                >
+                  {analyzing ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
+                  {analyzing ? "Analyzing" : "Run"}
+                </button>
+              )}
+            </div>
+
+            {/* Logout */}
+            <button
+              onClick={handleLogout}
+              className="p-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-500 hover:text-red-400 hover:border-red-500/20 transition-colors"
+            >
+              <LogOut size={14} />
+            </button>
+
+          </div>
+        </header>
+
+        {/* ── STATUS BANNERS ── */}
+        <AnimatePresence>
+          {(oauthError || connected) && (
+            <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-6 lg:px-8 pt-4">
+              {connected && (
+                <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-4 py-3 text-sm text-emerald-300">
+                  <div className="w-2 h-2 rounded-full bg-emerald-400" />
+                  Shopify store connected: <span className="font-bold">{connectedShop}</span>
+                </div>
+              )}
+              {oauthError && (
+                <div className="bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-300">
+                  {oauthError === "invalid_hmac" ? "Shopify verification failed." :
+                   oauthError === "token_exchange_failed" ? "Shopify login failed." :
+                   oauthError === "missing_params" ? "Missing OAuth parameters." :
+                   "OAuth error. Please try again."}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {syncMessage && (
+            <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-6 lg:px-8 pt-3">
+              <div className="flex items-center gap-2 bg-indigo-500/10 border border-indigo-500/20 rounded-xl px-4 py-2.5 text-sm text-indigo-300">
+                <RefreshCw size={13} className="animate-spin" /> {syncMessage}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ── ANALYZING OVERLAY ── */}
+        <AnimatePresence>
+          {analyzing && (
+            <motion.div
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center"
+            >
+              <div className="bg-[#0d0d14] border border-white/10 rounded-3xl p-12 text-center max-w-sm mx-4">
+                <div className="relative w-20 h-20 mx-auto mb-6">
+                  <div className="absolute inset-0 bg-indigo-500/20 rounded-full blur-xl animate-pulse" />
+                  <div className="relative w-20 h-20 bg-indigo-500/10 border border-indigo-500/20 rounded-3xl flex items-center justify-center">
+                    <Loader2 size={36} className="text-indigo-400 animate-spin" />
+                  </div>
+                </div>
+                <h3 className="text-xl font-black text-white mb-2">Running AI Analysis</h3>
+                <p className="text-slate-400 text-sm">Training ML models on your data...</p>
+                <p className="text-slate-600 text-xs mt-3">This takes 20–40 seconds</p>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ── CONTENT ── */}
+        <div className="p-4 lg:p-8 max-w-7xl mx-auto">
+          {loading && !selectedReport ? (
+            <DashboardSkeleton />
+          ) : !selectedReport ? (
+            <EmptyState
+              onConnect={connectShopify}
+              onFileSelect={handleFileSelect}
+              hasStore={hasConnectedStore}
+            />
+          ) : (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
+
+              {/* 1. Executive Summary */}
+              <ExecutiveSummary summary={selectedReport.ai_summary} />
+
+              {/* 2. KPI Row */}
+              <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                <KpiCard
+                  label="Revenue Forecast"
+                  value={selectedReport.monthly_revenue_forecast || 0}
+                  prefix="₹"
+                  icon={TrendingUp}
+                  accentColor="text-emerald-400"
+                  sublabel={forecastConf === "high" ? "High confidence" : forecastConf === "medium" ? "Moderate confidence" : "Lower confidence"}
+                  trend={forecastGrowth > 0 ? "up" : forecastGrowth < 0 ? "down" : "neutral"}
+                />
+                <KpiCard
+                  label="Avg Order Value"
+                  value={selectedReport.average_order_value || 0}
+                  prefix="₹"
+                  icon={Download}
+                  accentColor="text-indigo-400"
+                  sublabel="Revenue per order"
+                />
+                <KpiCard
+                  label="Churn Risk"
+                  value={churnRisk}
+                  suffix="%"
+                  icon={AlertTriangle}
+                  accentColor="text-red-400"
+                  sublabel={`${riskCount} customers flagged`}
+                  trend={churnRisk > 20 ? "down" : "neutral"}
+                />
+                <KpiCard
+                  label="Repeat Rate"
+                  value={repeatRate}
+                  suffix="%"
+                  icon={RefreshCw}
+                  accentColor="text-amber-400"
+                  sublabel="Returning buyers"
+                  trend={repeatRate > 40 ? "up" : "neutral"}
+                />
+              </div>
+
+              {/* 3. Forecast Chart + Growth Drivers */}
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+                <Card className="xl:col-span-2">
+                  <div className="flex items-start justify-between mb-5 gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-white">Revenue Forecast</h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">Next 7 days with confidence bands</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+                      <Badge color={forecastConf === "high" ? "emerald" : forecastConf === "low" ? "red" : "amber"}>
+                        {forecastConf} confidence
+                      </Badge>
+                      <p className="text-[11px] text-slate-500">
+                        {forecastGrowth > 0 ? `+${forecastGrowth}% projected` : forecastGrowth < 0 ? `${forecastGrowth}% projected` : "Stable"}
+                      </p>
+                    </div>
+                  </div>
+                 
+                  <div className="w-full min-h-[320px]">
+                    <ForecastChart result={selectedReport} />
+                  </div>
+                  <div className="flex items-center gap-5 mt-4 text-[11px] text-slate-500">
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 bg-indigo-500 rounded-full inline-block" /> Forecast</span>
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 border-t border-dashed border-indigo-300 inline-block" /> Confidence bounds</span>
+                  </div>
+                </Card>
+
+                <GrowthDrivers features={selectedReport.feature_importance} />
+              </div>
+
+              {/* 4. Retention KPIs */}
+              <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                <Card className="min-h-[120px]">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Shield size={15} className="text-emerald-400" />
+                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Customer Health</p>
+                  </div>
+                  <h4 className="text-2xl font-black text-emerald-400">{healthScore.toFixed(1)}%</h4>
+                  <p className="text-[11px] text-slate-600 mt-1">{healthStatus}</p>
+                </Card>
+                <Card className="min-h-[120px]">
+                  <div className="flex items-center gap-2 mb-3">
+                    <RefreshCw size={15} className="text-indigo-400" />
+                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Repeat Rate</p>
+                  </div>
+                  <h4 className="text-2xl font-black text-indigo-400">{repeatRate.toFixed(1)}%</h4>
+                  <p className="text-[11px] text-slate-600 mt-1">Returning buyer share</p>
+                </Card>
+                <Card className="min-h-[120px]">
+                  <div className="flex items-center gap-2 mb-3">
+                    <AlertTriangle size={15} className="text-red-400" />
+                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">High Risk</p>
+                  </div>
+                  <h4 className="text-2xl font-black text-red-400">{riskCount}</h4>
+                  <p className="text-[11px] text-slate-600 mt-1">Customers flagged</p>
+                </Card>
+                <Card className="min-h-[120px]">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Users size={15} className="text-amber-400" />
+                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">VIP Customers</p>
+                  </div>
+                  <h4 className="text-2xl font-black text-amber-400">{vipCount}</h4>
+                  <p className="text-[11px] text-slate-600 mt-1">High-value loyal buyers</p>
+                </Card>
+              </div>
+
+              {/* 5. Customer Intelligence */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <CustomerRisk customers={selectedReport.customer_segments?.risky || []} />
+                <VipCustomers customers={selectedReport.customer_segments?.loyal || []} />
+              </div>
+
+              {/* 6. Money Leaks */}
+              {(selectedReport.money_leaks?.length ?? 0) > 0 && (
+                <MoneyLeaks leaks={selectedReport.money_leaks!} />
+              )}
+
+              {/* 7. Period Comparison */}
+              <ComparePanel current={selectedReport} previous={comparisonReport} />
+
+              {/* 8. AI Copilot */}
+              <AICopilot report={selectedReport} />
+
+            </motion.div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

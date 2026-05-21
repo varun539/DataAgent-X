@@ -1,0 +1,285 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { supabase } from "@/lib/supabase";
+import { motion, AnimatePresence } from "framer-motion";
+import { Sparkles, Eye, EyeOff, Loader2, ArrowRight } from "lucide-react";
+import { useRouter } from "next/navigation";
+
+export default function LoginPage() {
+  const router = useRouter();
+
+  const [mode,         setMode]         = useState<"login" | "signup">("login");
+  const [email,        setEmail]        = useState("");
+  const [password,     setPassword]     = useState("");
+  const [showPass,     setShowPass]     = useState(false);
+  const [loading,      setLoading]      = useState(false);
+  const [googleLoading,setGoogleLoading]= useState(false);
+  const [message,      setMessage]      = useState<{ text: string; type: "error" | "success" } | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+
+  // ── Session check ──────────────────────────
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session) router.push("/dashboard");
+      else setCheckingAuth(false);
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session) router.push("/dashboard");
+    });
+
+    return () => sub.subscription.unsubscribe();
+  }, [router]);
+
+  // ── Friendly error messages ────────────────
+  const friendlyError = (msg: string): string => {
+    if (msg.includes("Invalid login credentials")) return "Wrong email or password. Try again.";
+    if (msg.includes("Email not confirmed"))        return "Please verify your email first. Check your inbox.";
+    if (msg.includes("User already registered"))    return "An account with this email already exists. Sign in instead.";
+    if (msg.includes("Password should be"))         return "Password must be at least 6 characters.";
+    if (msg.includes("Unable to validate"))         return "Session expired. Please try again.";
+    if (msg.includes("rate limit"))                 return "Too many attempts. Wait a minute and try again.";
+    return msg;
+  };
+
+  // ── Google OAuth ───────────────────────────
+  const handleGoogleLogin = async () => {
+    try {
+      setGoogleLoading(true);
+      setMessage(null);
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: `${window.location.origin}/auth/callback` },
+      });
+      if (error) setMessage({ text: friendlyError(error.message), type: "error" });
+    } catch {
+      setMessage({ text: "Google sign-in failed. Try again.", type: "error" });
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  // ── Email auth ─────────────────────────────
+  const handleAuth = async () => {
+    if (!email.trim()) {
+      setMessage({ text: "Please enter your email address.", type: "error" });
+      return;
+    }
+    if (!password) {
+      setMessage({ text: "Please enter your password.", type: "error" });
+      return;
+    }
+    if (password.length < 6) {
+      setMessage({ text: "Password must be at least 6 characters.", type: "error" });
+      return;
+    }
+
+    setLoading(true);
+    setMessage(null);
+
+    try {
+      if (mode === "login") {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) {
+          setMessage({ text: friendlyError(error.message), type: "error" });
+          return;
+        }
+        setMessage({ text: "Signing you in...", type: "success" });
+        router.push("/dashboard");
+      } else {
+        const { error } = await supabase.auth.signUp({
+          email, password,
+          options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+        });
+        if (error) {
+          setMessage({ text: friendlyError(error.message), type: "error" });
+          return;
+        }
+        setMessage({
+          text: "Account created! Check your inbox and click the verification link.",
+          type: "success",
+        });
+      }
+    } catch {
+      setMessage({ text: "Something went wrong. Please try again.", type: "error" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !loading) handleAuth();
+  };
+
+  const switchMode = () => {
+    setMode(m => m === "login" ? "signup" : "login");
+    setMessage(null);
+    setEmail("");
+    setPassword("");
+  };
+
+  // ── Loading screen ─────────────────────────
+  if (checkingAuth) {
+    return (
+      <main className="min-h-screen bg-[#050507] flex items-center justify-center">
+        <div className="w-12 h-12 rounded-2xl border border-indigo-500/20 bg-indigo-500/10 animate-pulse" />
+      </main>
+    );
+  }
+
+  return (
+    <main className="min-h-screen bg-[#050507] text-white flex items-center justify-center px-6 overflow-hidden relative">
+
+      {/* Ambient glows */}
+      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[600px] h-[300px] bg-indigo-600/10 blur-[120px] rounded-full pointer-events-none" />
+      <div className="absolute bottom-0 right-0 w-80 h-80 bg-violet-600/8 blur-[100px] rounded-full pointer-events-none" />
+
+      <motion.div
+        initial={{ opacity: 0, y: 24 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.45 }}
+        className="relative z-10 w-full max-w-md"
+      >
+        {/* Card */}
+        <div className="rounded-3xl border border-white/[0.07] bg-white/[0.03] p-8 backdrop-blur-2xl shadow-2xl shadow-black/50">
+
+          {/* Logo + heading */}
+          <div className="flex flex-col items-center mb-8">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 mb-4">
+              <Sparkles size={24} className="text-white" />
+            </div>
+            <h1 className="text-2xl font-black tracking-tight">
+              {mode === "login" ? "Welcome back" : "Create account"}
+            </h1>
+            <p className="text-slate-500 text-sm mt-2 text-center max-w-xs leading-relaxed">
+              {mode === "login"
+                ? "Sign in to your AI-powered Shopify intelligence dashboard."
+                : "Set up your AI analytics workspace in seconds."}
+            </p>
+          </div>
+
+          <div className="space-y-3">
+
+            {/* Google */}
+            <button
+              onClick={handleGoogleLogin}
+              disabled={loading || googleLoading}
+              className="w-full py-3 rounded-xl bg-white/[0.04] border border-white/[0.08] hover:bg-white/[0.08] hover:border-white/[0.14] transition-all flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed group"
+            >
+              {googleLoading ? (
+                <Loader2 size={18} className="animate-spin text-slate-400" />
+              ) : (
+                /* Inline Google SVG — never breaks unlike external CDN */
+                <svg width="18" height="18" viewBox="0 0 18 18">
+                  <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"/>
+                  <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/>
+                  <path fill="#FBBC05" d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"/>
+                  <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"/>
+                </svg>
+              )}
+              <span className="font-semibold text-sm text-slate-200 group-hover:text-white transition-colors">
+                Continue with Google
+              </span>
+            </button>
+
+            {/* Divider */}
+            <div className="flex items-center gap-3 py-1">
+              <div className="flex-1 h-px bg-white/[0.07]" />
+              <span className="text-[10px] uppercase tracking-[3px] text-slate-600">or</span>
+              <div className="flex-1 h-px bg-white/[0.07]" />
+            </div>
+
+            {/* Email input */}
+            <div className="relative">
+              <input
+                type="email"
+                placeholder="Email address"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                onKeyDown={handleKeyDown}
+                autoComplete="email"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3 text-sm outline-none transition-all focus:border-indigo-500/60 focus:bg-white/[0.05] placeholder:text-slate-600 text-white"
+              />
+            </div>
+
+            {/* Password input with show/hide */}
+            <div className="relative">
+              <input
+                type={showPass ? "text" : "password"}
+                placeholder="Password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                onKeyDown={handleKeyDown}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3 pr-11 text-sm outline-none transition-all focus:border-indigo-500/60 focus:bg-white/[0.05] placeholder:text-slate-600 text-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass(v => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 transition-colors p-1"
+              >
+                {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+
+            {/* Submit button */}
+            <button
+              onClick={handleAuth}
+              disabled={loading || googleLoading}
+              className="w-full py-3 rounded-xl bg-white text-black font-black text-sm hover:bg-slate-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-1"
+            >
+              {loading ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <>
+                  {mode === "login" ? "Sign In" : "Create Account"}
+                  <ArrowRight size={15} />
+                </>
+              )}
+            </button>
+
+            {/* Mode toggle */}
+            <p className="text-center text-sm text-slate-500 pt-1">
+              {mode === "login" ? "Don't have an account?" : "Already have an account?"}
+              <button
+                onClick={switchMode}
+                className="ml-1.5 text-indigo-400 hover:text-indigo-300 transition-colors font-semibold"
+              >
+                {mode === "login" ? "Sign up" : "Sign in"}
+              </button>
+            </p>
+          </div>
+
+          {/* Message */}
+          <AnimatePresence mode="wait">
+            {message && (
+              <motion.div
+                key={message.text}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                className={`mt-5 px-4 py-3 rounded-xl text-xs font-medium text-center leading-relaxed ${
+                  message.type === "success"
+                    ? "bg-emerald-500/10 border border-emerald-500/20 text-emerald-300"
+                    : "bg-red-500/10 border border-red-500/20 text-red-300"
+                }`}
+              >
+                {message.text}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* Footer */}
+        <p className="text-center text-[11px] text-slate-600 mt-5">
+          By continuing, you agree to our{" "}
+          <span className="text-slate-500 hover:text-slate-400 cursor-pointer transition-colors">Terms</span>
+          {" "}and{" "}
+          <span className="text-slate-500 hover:text-slate-400 cursor-pointer transition-colors">Privacy Policy</span>
+        </p>
+      </motion.div>
+    </main>
+  );
+}
+

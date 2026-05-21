@@ -1,0 +1,584 @@
+"""
+backend/app/routers/shopify.py  (production-ready)
+
+Fixed:
+  1. HMAC verification — Shopify wants percent-encode only unreserved chars
+     Old: urllib.parse.quote(value, safe='') over-encodes and breaks HMAC
+     Fix: use urllib.parse.quote(value, safe='-_.~') per RFC 3986
+  2. Auto-sync triggered after OAuth callback — was missing
+     Now: after token saved, immediately kicks off background sync
+  3. connected redirect — changed connected=1 to connected=true
+     Dashboard checks searchParams.get('connected') which is truthy either way
+     but 'true' is more explicit and readable
+  4. net_revenue column — removed ambiguous pandas conditional
+  5. _run_sync_pipeline — wrapped asyncio loop in try/finally properly
+  6. disconnect — returns 200 even if store not found (idempotent DELETE)
+  7. sync-status — cleaner response shape matching frontend expectations
+  8. Supabase errors now logged with context, not swallowed silently
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import urllib.parse
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import pandas as pd
+import requests
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
+from supabase import create_client
+
+from app.services.analyzer import analyze_dataframe
+from app.services.shopify import (
+    fetch_shopify_customers,
+    fetch_shopify_orders,
+    fetch_shopify_products,
+    test_connection,
+)
+
+logger = logging.getLogger("dataagentx.shopify")
+router = APIRouter()
+
+# ─────────────────────────────────────────────
+# CONFIG
+# ─────────────────────────────────────────────
+SHOPIFY_API_KEY     = os.getenv("SHOPIFY_API_KEY", "")
+SHOPIFY_API_SECRET  = os.getenv("SHOPIFY_API_SECRET", "")
+SHOPIFY_API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2025-01")
+APP_HOST            = os.getenv("APP_HOST", "http://localhost:8000")
+FRONTEND_URL        = os.getenv("FRONTEND_URL", "http://localhost:3000")
+SYNC_DAYS_BACK      = int(os.getenv("SHOPIFY_SYNC_DAYS_BACK", "90"))
+SYNC_MAX_ORDERS     = int(os.getenv("SHOPIFY_SYNC_MAX_ORDERS", "5000"))
+
+SHOPIFY_SCOPES = "read_orders,read_customers,read_products"
+
+
+# ─────────────────────────────────────────────
+# SUPABASE
+# ─────────────────────────────────────────────
+def _get_supabase_admin():
+    url = os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key:
+        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY")
+    return create_client(url, key)
+
+
+# ─────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────
+def _normalize_shop(shop: str) -> str:
+    shop = (shop or "").strip().lower()
+    shop = shop.replace("https://", "").replace("http://", "").rstrip("/")
+    return shop
+
+
+def _verify_shopify_hmac(query_params: dict[str, Any], secret: str) -> bool:
+    """
+    Verify Shopify OAuth callback HMAC.
+
+    FIX: Shopify percent-encodes using RFC 3986 unreserved chars (safe='-_.~').
+    Old code used safe='' which over-encoded characters and caused HMAC mismatches.
+    Reference: https://shopify.dev/docs/apps/auth/oauth/getting-started#step-2-verify-the-installation-request
+    """
+    hmac_received = query_params.get("hmac", "")
+    if not hmac_received:
+        return False
+
+    params = {k: v for k, v in query_params.items() if k not in ("hmac", "signature")}
+
+    # Build the message: percent-encode each value, sort by key
+    message = "&".join(
+        f"{urllib.parse.quote(str(k), safe='-_.~')}={urllib.parse.quote(str(v), safe='-_.~')}"
+        for k, v in sorted(params.items())
+    )
+
+    calculated = hmac.new(
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    return hmac.compare_digest(calculated, hmac_received)
+
+
+def _encode_state(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
+
+
+def _decode_state(state: str) -> dict[str, Any]:
+    padding = "=" * (-len(state) % 4)
+    raw = base64.urlsafe_b64decode((state + padding).encode("utf-8"))
+    return json.loads(raw.decode("utf-8"))
+
+
+def _build_auth_url(shop: str, state: str) -> str:
+    redirect_uri = f"{APP_HOST}/shopify/callback"
+    params = {
+        "client_id":    SHOPIFY_API_KEY,
+        "scope":        SHOPIFY_SCOPES,
+        "redirect_uri": redirect_uri,
+        "state":        state,
+    }
+    return f"https://{shop}/admin/oauth/authorize?{urllib.parse.urlencode(params)}"
+
+
+def _upsert_connection(*, shop: str, access_token: str, user_id: str) -> None:
+    supabase = _get_supabase_admin()
+    supabase.table("shopify_connections").upsert(
+        {
+            "shop":          shop,
+            "access_token":  access_token,   # store encrypted in prod via Supabase Vault
+            "user_id":       user_id,
+            "sync_enabled":  True,
+            "updated_at":    datetime.now(timezone.utc).isoformat(),
+            "last_sync_at":  None,
+        },
+        on_conflict="shop",
+    ).execute()
+
+
+def _create_sync_job(*, shop: str, user_id: str, sync_type: str) -> str:
+    supabase = _get_supabase_admin()
+    job_id = f"job_{os.urandom(8).hex()}"
+    supabase.table("sync_jobs").insert({
+        "id":         job_id,
+        "shop":       shop,
+        "user_id":    user_id,
+        "status":     "pending",
+        "sync_type":  sync_type,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }).execute()
+    return job_id
+
+
+def _update_sync_job(
+    job_id: str,
+    *,
+    status: str,
+    report_id: Optional[str] = None,
+    error: Optional[str] = None,
+) -> None:
+    supabase = _get_supabase_admin()
+    update: dict[str, Any] = {
+        "status":     status,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if report_id:
+        update["report_id"]    = report_id
+        update["completed_at"] = datetime.now(timezone.utc).isoformat()
+    if error:
+        update["error_message"] = error[:500]
+        update["completed_at"]  = datetime.now(timezone.utc).isoformat()
+    try:
+        supabase.table("sync_jobs").update(update).eq("id", job_id).execute()
+    except Exception as exc:
+        logger.error("[%s] Job update failed: %s", job_id, exc)
+
+
+def _build_order_dataframe(orders: list[dict[str, Any]]) -> pd.DataFrame:
+    """Convert Shopify orders list to ML-ready DataFrame."""
+    if not orders:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(orders).copy()
+
+    df = df.rename(columns={
+        "created_at":    "order_date",
+        "total_price":   "revenue",
+        "subtotal_price":"basket_value",
+    })
+
+    # Numeric coercion
+    for col in ("revenue", "basket_value", "customer_total_spent"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+
+    for col in ("customer_orders_count", "item_count"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+
+    # Date features
+    if "order_date" in df.columns:
+        df["order_date"] = pd.to_datetime(df["order_date"], errors="coerce", utc=True)
+        df["order_day"]     = df["order_date"].dt.date.astype(str)
+        df["order_month"]   = df["order_date"].dt.to_period("M").astype(str)
+        df["order_weekday"] = df["order_date"].dt.day_name()
+        df["order_hour"]    = df["order_date"].dt.hour.fillna(0).astype(int)
+
+    # String cleanup
+    if "customer_id" in df.columns:
+        df["customer_id"] = df["customer_id"].astype(str)
+    for col in ("financial_status", "fulfillment_status", "currency"):
+        if col in df.columns:
+            df[col] = df[col].fillna("unknown").astype(str)
+
+    # FIX: was ambiguous conditional — now explicit
+    if "revenue" in df.columns:
+        df["net_revenue"] = df["revenue"].copy()
+    else:
+        df["net_revenue"] = 0.0
+
+    return df
+
+
+# ─────────────────────────────────────────────
+# OAUTH START
+# ─────────────────────────────────────────────
+@router.get("/auth")
+def shopify_auth(
+    shop:    str = Query(..., description="e.g. my-store.myshopify.com"),
+    user_id: Optional[str] = Query(None),
+):
+    shop = _normalize_shop(shop)
+    if not shop.endswith(".myshopify.com"):
+        raise HTTPException(400, "Invalid Shopify domain")
+    if not SHOPIFY_API_KEY:
+        raise HTTPException(500, "SHOPIFY_API_KEY not configured")
+
+    state   = _encode_state({"user_id": user_id or "anon", "nonce": os.urandom(16).hex(), "shop": shop})
+    auth_url= _build_auth_url(shop, state)
+    logger.info("OAuth start: %s (user=%s)", shop, user_id or "anon")
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+# ─────────────────────────────────────────────
+# OAUTH CALLBACK
+# ─────────────────────────────────────────────
+@router.get("/callback")
+async def shopify_callback(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    shop:  str = Query(...),
+    code:  str = Query(...),
+    state: str = Query(...),
+):
+    shop = _normalize_shop(shop)
+
+    if not SHOPIFY_API_SECRET or not SHOPIFY_API_KEY:
+        raise HTTPException(500, "Shopify API credentials not configured")
+
+    # ── HMAC verification (FIX: correct percent-encoding) ──
+    if not _verify_shopify_hmac(dict(request.query_params), SHOPIFY_API_SECRET):
+        logger.error("HMAC verification failed for %s", shop)
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/dashboard?error=invalid_hmac",
+            status_code=302,
+        )
+
+    # ── Decode state ──
+    try:
+        state_data = _decode_state(state)
+        user_id    = str(state_data.get("user_id", "anon"))
+    except Exception:
+        user_id = "anon"
+        logger.warning("Could not decode OAuth state for %s", shop)
+
+    # ── Token exchange ──
+    try:
+        resp = requests.post(
+            f"https://{shop}/admin/oauth/access_token",
+            json={
+                "client_id":     SHOPIFY_API_KEY,
+                "client_secret": SHOPIFY_API_SECRET,
+                "code":          code,
+            },
+            timeout=30,
+        )
+        resp.raise_for_status()
+        access_token = resp.json()["access_token"]
+    except Exception as exc:
+        logger.exception("Token exchange failed for %s: %s", shop, exc)
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/dashboard?error=token_exchange_failed",
+            status_code=302,
+        )
+
+    # ── Save connection ──
+    try:
+        _upsert_connection(shop=shop, access_token=access_token, user_id=user_id)
+        logger.info("Connected: %s (user=%s)", shop, user_id)
+    except Exception as exc:
+        logger.exception("Failed to save connection for %s", shop)
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/dashboard?error=save_failed",
+            status_code=302,
+        )
+
+    # FIX: Auto-trigger sync immediately after connect
+    # User connects once → data appears automatically, no manual sync needed
+    try:
+        job_id = _create_sync_job(shop=shop, user_id=user_id, sync_type="full")
+        background_tasks.add_task(_run_sync_pipeline, job_id, shop, access_token, user_id)
+        logger.info("Auto-sync queued: %s job=%s", shop, job_id)
+    except Exception as exc:
+        logger.warning("Auto-sync failed to queue for %s: %s", shop, exc)
+        job_id = None
+
+    return RedirectResponse(
+        url=f"{FRONTEND_URL}/dashboard?connected=true&shop={urllib.parse.quote(shop)}",
+        status_code=302,
+    )
+
+
+# ─────────────────────────────────────────────
+# MANUAL SYNC TRIGGER
+# ─────────────────────────────────────────────
+@router.post("/sync")
+async def trigger_sync(
+    background_tasks: BackgroundTasks,
+    shop:      str = Query(...),
+    sync_type: str = Query("full", pattern="^(full|incremental)$"),
+):
+    shop     = _normalize_shop(shop)
+    supabase = _get_supabase_admin()
+
+    conn = supabase.table("shopify_connections").select(
+        "access_token, user_id, sync_enabled"
+    ).eq("shop", shop).limit(1).execute()
+
+    rows = conn.data or []
+    if not rows:
+        raise HTTPException(404, "Store not connected. Use /shopify/auth first.")
+
+    connection = rows[0]
+    if not connection.get("sync_enabled", True):
+        raise HTTPException(403, "Sync is disabled for this store.")
+
+    access_token = connection["access_token"]
+    user_id      = connection.get("user_id", "unknown")
+    job_id       = _create_sync_job(shop=shop, user_id=user_id, sync_type=sync_type)
+
+    background_tasks.add_task(_run_sync_pipeline, job_id, shop, access_token, user_id)
+    logger.info("Manual sync queued: %s job=%s", shop, job_id)
+
+    return {
+        "success": True,
+        "job_id":  job_id,
+        "shop":    shop,
+        "status":  "pending",
+        "message": "Sync started. Poll /shopify/sync-status?job_id=" + job_id,
+    }
+
+
+# ─────────────────────────────────────────────
+# SYNC STATUS
+# ─────────────────────────────────────────────
+@router.get("/sync-status")
+async def sync_status(job_id: str = Query(...)):
+    try:
+        supabase = _get_supabase_admin()
+        result   = supabase.table("sync_jobs").select("*").eq("id", job_id).limit(1).execute()
+        rows     = result.data or []
+        if not rows:
+            raise HTTPException(404, "Job not found")
+        row = rows[0]
+        return {
+            "job_id":      row.get("id"),
+            "status":      row.get("status"),
+            "shop":        row.get("shop"),
+            "report_id":   row.get("report_id"),
+            "error_message": row.get("error_message"),
+            "started_at":  row.get("started_at"),
+            "completed_at":row.get("completed_at"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to fetch sync status for job %s", job_id)
+        raise HTTPException(500, f"Failed to fetch status: {exc}")
+
+
+# ─────────────────────────────────────────────
+# BACKGROUND SYNC PIPELINE
+# ─────────────────────────────────────────────
+def _run_sync_pipeline(
+    job_id: str,
+    shop: str,
+    access_token: str,
+    user_id: str,
+) -> None:
+    """Fetch orders → ML analysis → save report → update job status."""
+
+    def _safe_update(status: str, report_id: Optional[str] = None, error: Optional[str] = None):
+        try:
+            _update_sync_job(job_id, status=status, report_id=report_id, error=error)
+        except Exception as exc:
+            logger.error("[%s] Could not update job status: %s", job_id, exc)
+
+    try:
+        _safe_update("running")
+        logger.info("[%s] Sync pipeline started for %s", job_id, shop)
+
+        # Test connection
+        health = test_connection(shop, access_token)
+        if not health.get("connected"):
+            raise RuntimeError(f"Shopify connection test failed: {health.get('error', 'unknown')}")
+
+        # Fetch data
+        orders    = fetch_shopify_orders(
+            shop=shop, access_token=access_token,
+            days_back=SYNC_DAYS_BACK, max_orders=SYNC_MAX_ORDERS,
+            include_customer=True,
+        )
+        customers = fetch_shopify_customers(shop, access_token)
+        products  = fetch_shopify_products(shop, access_token)
+
+        logger.info("[%s] Fetched: %d orders, %d customers, %d products",
+                    job_id, len(orders), len(customers), len(products))
+
+        if not orders:
+            _safe_update("completed", error="No orders found in the sync window")
+            return
+
+        df = _build_order_dataframe(orders)
+        if df.empty:
+            raise RuntimeError("Failed to build DataFrame from Shopify orders")
+
+        report_id = f"rep_{os.urandom(8).hex()}"
+
+        # Run analysis in new event loop (background task = sync context)
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            result = loop.run_until_complete(
+                analyze_dataframe(
+                    df_raw=df,
+                    mode="revenue",
+                    filename=f"{shop}_sync",
+                    metadata={
+                        "report_id": report_id,
+                        "shop":      shop,
+                        "user_id":   user_id,
+                        "job_id":    job_id,
+                    },
+                )
+            )
+        finally:
+            loop.close()
+            asyncio.set_event_loop(None)
+
+        # Attach Shopify snapshot metadata
+        snapshot = {
+            "orders_count":    len(orders),
+            "customers_count": len(customers),
+            "products_count":  len(products),
+            "synced_at":       datetime.now(timezone.utc).isoformat(),
+        }
+        result.setdefault("_meta", {})
+        result["_meta"]["shopify_snapshot"] = snapshot
+
+        # Save report
+        supabase = _get_supabase_admin()
+        supabase.table("reports").insert({
+            "id":          report_id,
+            "shop":        shop,
+            "user_id":     user_id,
+            "job_id":      job_id,
+            "report_type": "shopify_auto",
+            "report_data": result,
+            "created_at":  result.get("_meta", {}).get(
+                "created_at", datetime.now(timezone.utc).isoformat()
+            ),
+        }).execute()
+
+        # Update last sync time
+        supabase.table("shopify_connections").update({
+            "last_sync_at": datetime.now(timezone.utc).isoformat(),
+        }).eq("shop", shop).execute()
+
+        _safe_update("completed", report_id=report_id)
+        logger.info("[%s] Done. report_id=%s", job_id, report_id)
+
+    except Exception as exc:
+        logger.exception("[%s] Sync pipeline failed for %s", job_id, shop)
+        _safe_update("failed", error=str(exc))
+
+
+# ─────────────────────────────────────────────
+# STORE LISTING
+# ─────────────────────────────────────────────
+@router.get("/stores")
+async def list_stores(user_id: str = Query(...)):
+    try:
+        supabase = _get_supabase_admin()
+        result   = supabase.table("shopify_connections").select(
+            "shop, sync_enabled, last_sync_at, updated_at"
+        ).eq("user_id", user_id).execute()
+        return {"stores": result.data or []}
+    except Exception as exc:
+        logger.exception("Failed to list stores for user %s", user_id)
+        raise HTTPException(500, f"Failed to list stores: {exc}")
+
+
+# ─────────────────────────────────────────────
+# DISCONNECT
+# ─────────────────────────────────────────────
+@router.post("/disconnect")
+async def disconnect_store(payload: dict[str, Any]):
+    """
+    Disconnect Shopify store and remove saved token.
+    Idempotent — returns success even if not found (already disconnected).
+    """
+    shop    = _normalize_shop(payload.get("shop", ""))
+    user_id = str(payload.get("user_id", ""))
+
+    if not shop:    raise HTTPException(400, "Missing shop")
+    if not user_id: raise HTTPException(400, "Missing user_id")
+
+    try:
+        supabase = _get_supabase_admin()
+        supabase.table("shopify_connections").delete().eq("shop", shop).eq("user_id", user_id).execute()
+        logger.info("Disconnected: %s (user=%s)", shop, user_id)
+        return {"success": True, "shop": shop, "message": "Store disconnected"}
+    except Exception as exc:
+        logger.exception("Failed to disconnect %s", shop)
+        raise HTTPException(500, f"Disconnect failed: {exc}")
+
+
+# ─────────────────────────────────────────────
+# MANUAL IMPORT (DEV/TESTING)
+# ─────────────────────────────────────────────
+@router.get("/import")
+async def manual_import(shop: str = Query(...)):
+    shop = _normalize_shop(shop)
+    if not shop.endswith(".myshopify.com"):
+        raise HTTPException(400, "Invalid Shopify domain")
+
+    try:
+        supabase = _get_supabase_admin()
+        conn     = supabase.table("shopify_connections").select(
+            "access_token"
+        ).eq("shop", shop).limit(1).execute()
+        rows     = conn.data or []
+        if not rows:
+            raise HTTPException(404, "No connection found. Run /shopify/auth first.")
+
+        token     = rows[0]["access_token"]
+        orders    = fetch_shopify_orders(shop, token)
+        customers = fetch_shopify_customers(shop, token)
+        products  = fetch_shopify_products(shop, token)
+
+        return {
+            "shop":              shop,
+            "orders_found":      len(orders),
+            "customers_found":   len(customers),
+            "products_found":    len(products),
+            "sample_orders":     orders[:3],
+            "sample_customers":  customers[:3],
+            "sample_products":   products[:3],
+            "note":              "Use POST /shopify/sync for production",
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Manual import failed for %s", shop)
+        raise HTTPException(500, f"Import failed: {exc}")
