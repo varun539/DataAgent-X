@@ -339,3 +339,61 @@ async def get_report(report_id: str):
             status_code=500,
             detail=f"Failed to fetch report: {exc}",
         )
+
+
+
+
+
+
+
+
+
+# ─────────────────────────────────────────────
+# USAGE / PLAN
+# ─────────────────────────────────────────────
+@router.get("/usage/{user_id}")
+async def get_usage(user_id: str):
+    """
+    Get user plan and usage stats
+    """
+    try:
+        supabase = get_supabase_admin()
+
+        resp = (
+            supabase
+            .table("usage")
+            .select("*")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+
+        rows = resp.data or []
+
+        if not rows:
+            # New user — return free plan defaults
+            return {
+                "user_id":        user_id,
+                "plan":           "free",
+                "analyses_used":  0,
+                "analyses_limit": 3,
+            }
+
+        row = rows[0]
+
+        return {
+            "user_id":        user_id,
+            "plan":           row.get("plan", "free"),
+            "analyses_used":  row.get("analyses_used", 0),
+            "analyses_limit": row.get("analyses_limit", 3),
+        }
+
+    except Exception as exc:
+        logger.warning(f"Usage fetch failed: {exc}")
+        # Don't crash — return free plan as fallback
+        return {
+            "user_id":        user_id,
+            "plan":           "free",
+            "analyses_used":  0,
+            "analyses_limit": 3,
+        }
