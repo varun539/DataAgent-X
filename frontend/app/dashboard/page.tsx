@@ -529,8 +529,7 @@ export default function Dashboard() {
       setAnalyzing(false);
     }
   };
-    
-99999999999999999999999999999
+
   const connectShopify = () => {
     const shop = getValidShop();
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
