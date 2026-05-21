@@ -126,16 +126,16 @@ def _compute_repeat_rate(df: pd.DataFrame) -> float:
 
 
 
+
+
+
 def _prophet_forecast(df_snap: pd.DataFrame, rev_col: str, report_id: str):
     """
     Run Prophet on daily revenue. Returns tuple of:
     (forecast, upper, lower, dates, growth_pct, confidence_label)
     """
-    # Disabled — Prophet incompatible with Python 3.14 on Render
-    return [], [], [], [], 0.0, "medium"
-
     try:
-        from prophet import Prophet  # lazy import — avoid crash if not installed
+        from prophet import Prophet  # lazy import — avoid crash if not installe
       
         df_ts = df_snap.copy()
         date_col = next((c for c in df_ts.columns if "date" in c.lower()), None)
