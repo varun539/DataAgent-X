@@ -783,7 +783,7 @@ export default function Dashboard() {
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
               {/* 1. Executive Summary */}
-              <ExecutiveSummary summary={selectedReport.ai_summary} />
+              <ExecutiveSummary summary={selectedReport.ai_summary ?? ""} />
 
               {/* 2. KPI Row */}
               <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
