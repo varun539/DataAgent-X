@@ -386,6 +386,8 @@ export default function Dashboard() {
   const forecastGrowth   = Number(selectedReport?.forecast_growth ?? 0);
   const forecastConf     = selectedReport?.forecast_confidence ?? "medium";
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
+  const [userPlan,     setUserPlan]     = useState("free");
+  const [showUpgrade,  setShowUpgrade]  = useState(false);
 
   // API helpers
   const _fetchReports = async (uid: string, limit = 20) => {
@@ -418,6 +420,15 @@ export default function Dashboard() {
       const reportList = reps.reports || [];
       setReports(reportList);
 
+
+      try {
+        const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
+        if (usageRes.ok) {
+        const u = await usageRes.json();
+         setUserPlan(u.plan);
+       }
+       } catch {}
+
       if (storeRes.ok) {
         const s = await storeRes.json();
         setStores(s.stores || []);
@@ -432,6 +443,9 @@ export default function Dashboard() {
           setComparisonReport(prev);
         }
       }
+
+
+      
 
     } catch (err) {
       console.error("Dashboard load failed:", err);
@@ -617,9 +631,9 @@ export default function Dashboard() {
               {selectedReport ? "AI-powered business insights" : "Connect a store or upload data to begin"}
             </p>
           </div>
-
+        
           <div className="flex flex-wrap items-center gap-2">
-
+        
             {/* Shopify connect bar */}
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <Store size={13} className="text-slate-500 flex-shrink-0" />
@@ -646,8 +660,8 @@ export default function Dashboard() {
                 {syncing ? "Syncing" : "Sync"}
               </button>
             </div>
-
-            {/* ── NEW ANALYSIS BUTTON — clears report and shows upload screen ── */}
+        
+            {/* New Analysis */}
             {selectedReport && (
               <button
                 onClick={() => {
@@ -661,8 +675,8 @@ export default function Dashboard() {
                 New Analysis
               </button>
             )}
-
-
+        
+            {/* PDF Download */}
             {selectedReport && (
               <DownloadReport
                 reportId={selectedReport.session_id || ""}
@@ -670,14 +684,7 @@ export default function Dashboard() {
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
             )}
-
-            const [userPlan, setUserPlan] = useState("free");
-
-            const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
-            if (usageRes.ok) {
-              const u = await usageRes.json();
-              setUserPlan(u.plan);
-            }
+        
             {/* CSV upload */}
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
@@ -696,7 +703,7 @@ export default function Dashboard() {
                 </button>
               )}
             </div>
-
+        
             {/* Logout */}
             <button
               onClick={handleLogout}
@@ -704,7 +711,7 @@ export default function Dashboard() {
             >
               <LogOut size={14} />
             </button>
-
+        
           </div>
         </header>
 
