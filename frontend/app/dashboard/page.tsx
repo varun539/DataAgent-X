@@ -482,7 +482,7 @@ export default function Dashboard() {
     if (f?.name.endsWith(".csv")) setFile(f);
     else alert("Please select a CSV file");
   };
-
+      
   const analyzeFile = async () => {
     if (!file || !userId) return;
     setAnalyzing(true);
@@ -490,16 +490,38 @@ export default function Dashboard() {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("user_id", userId);
-      const res = await fetch(`${API_BASE}/analyze/`, { method: "POST", body: fd });
-      
-      // ← ADD THIS for real error messages
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Upload failed");
+  
+      // 2 minute timeout — ML analysis can take 60-90 seconds
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 120000);
+  
+      let res: Response;
+      try {
+        res = await fetch(`${API_BASE}/analyze/`, {
+          method: "POST",
+          body: fd,
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+      } catch (err: any) {
+        clearTimeout(timeout);
+        if (err.name === "AbortError") {
+          // Analysis may have completed on backend — just refresh
+          await loadDashboard(userId);
+          setFile(null);
+          return;
+        }
+        throw err;
       }
-      
+  
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Upload failed");
+      }
+  
       setFile(null);
       await loadDashboard(userId);
+  
     } catch (err: any) {
       console.error(err);
       alert(`Analysis failed: ${err.message}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`);
@@ -507,7 +529,8 @@ export default function Dashboard() {
       setAnalyzing(false);
     }
   };
-
+    
+99999999999999999999999999999
   const connectShopify = () => {
     const shop = getValidShop();
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
