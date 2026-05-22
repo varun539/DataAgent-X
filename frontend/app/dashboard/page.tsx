@@ -745,6 +745,7 @@ export default function Dashboard() {
         <AnimatePresence>
           {(oauthError || connected) && (
             <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="px-6 lg:px-8 pt-4">
+              
               {connected && (
                 <div className="flex items-center gap-2 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-4 py-3 text-sm text-emerald-300">
                   <div className="w-2 h-2 rounded-full bg-emerald-400" />
@@ -937,8 +938,6 @@ export default function Dashboard() {
               report={selectedReport}
               onQAUpdate={(qa) => setSavedQA(qa)}
             />
-                          
-
             </motion.div>
           )}
         </div>
