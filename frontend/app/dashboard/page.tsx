@@ -389,6 +389,8 @@ export default function Dashboard() {
   const [showUpgrade,  setShowUpgrade]  = useState(false);
   const currency = (selectedReport as any)?.currency || ""
 
+  const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
+  
   
 
   // API helpers
@@ -705,10 +707,10 @@ export default function Dashboard() {
                  <DownloadReport
                 reportId={selectedReport.session_id || (selectedReport as any).id || ""}
                 plan={userPlan}
+                savedQA={savedQA}
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
-            )}
-        
+            )}      
             {/* CSV upload */}
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
@@ -930,7 +932,12 @@ export default function Dashboard() {
               {/* 7. Period Comparison */}
               <ComparePanel current={selectedReport} previous={comparisonReport}  currency={currency} />
               {/* 8. AI Copilot */}
-              <AICopilot report={selectedReport} />
+             
+              <AICopilot 
+              report={selectedReport}
+              onQAUpdate={(qa) => setSavedQA(qa)}
+            />
+                          
 
             </motion.div>
           )}
