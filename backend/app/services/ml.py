@@ -756,6 +756,8 @@ _NAME_MAP = {
     "payment": "Payment Method",
     "shipping": "Shipping Cost",
     "rating": "Customer Rating",
+    "customer_id": "Customer Behavior",
+    "order_id":    "Order Patterns",
 }
 
 
@@ -848,16 +850,23 @@ def get_feature_importance(model, X):
 
 
 
-        # REMOVE NOISE
+   
+            # REMOVE NOISE + ID COLUMNS
+        _SKIP_COLS = {
+            "customer_id", "customer id", "order_id", "order id",
+            "id", "index", "row", "unnamed"
+        }
+        
         pairs = [
-
             (k, v)
-
             for k, v in pairs
-
             if v > 0.015
+            and not any(
+                skip in k.lower()
+                for skip in ["_id", " id", "index", "unnamed"]
+            )
         ]
-
+        
 
 
         # CLEAN + GROUP
