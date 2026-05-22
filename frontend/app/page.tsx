@@ -263,7 +263,7 @@ export default function LandingPage() {
             </Link>
             <a href="#demo"
               className="px-8 md:px-10 py-4 md:py-5 rounded-2xl bg-white/[0.03] border border-white/[0.08] hover:bg-white/[0.06] transition-all text-base md:text-lg font-semibold flex items-center gap-3">
-              <PlayCircle size={20} /> Watch Demo
+              <PlayCircle size={20} /> See How It Works
             </a>
           </motion.div>
         </section>
@@ -275,43 +275,91 @@ export default function LandingPage() {
           <MiniStat label="VIP Tracking"     value="Ready"  tone="amber" />
           <MiniStat label="Shopify Sync"     value="Auto"   tone="indigo" />
         </section>
-
-        {/* Demo */}
-        <section id="demo" className="mt-24 md:mt-28 grid lg:grid-cols-2 gap-10 items-center">
-          <div className="relative">
-            <div className="absolute -inset-1 bg-gradient-to-r from-indigo-500 to-purple-600 rounded-[36px] blur opacity-20" />
-            <div className="relative rounded-[36px] overflow-hidden border border-white/[0.08] bg-black/40 aspect-video">
-              <video controls autoPlay muted loop className="w-full h-full object-cover">
-                <source src="/founder-demo.mp4" type="video/mp4" />
-              </video>
+        {/* How it works — Interactive Steps */}
+        <section id="demo" className="mt-24 md:mt-28">
+          <div className="text-center max-w-3xl mx-auto mb-16">
+            <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-indigo-400 text-xs font-bold tracking-widest uppercase mb-5">
+              How It Works
             </div>
-          </div>
-          <div className="text-left">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs font-bold tracking-widest uppercase mb-6">
-              AI BUSINESS COPILOT
-            </div>
-            <h2 className="text-4xl md:text-5xl font-black leading-tight mb-6">
-              Stop guessing why your revenue is changing.
+            <h2 className="text-4xl md:text-5xl font-black leading-tight mb-4">
+              From raw data to<br />
+              <span className="text-indigo-500">executive intelligence</span> in 60 seconds.
             </h2>
-            <p className="text-slate-400 text-base md:text-lg leading-relaxed mb-8">
-              Most Shopify stores lose repeat customers, over-rely on discounts, and miss risk signals too late.
-              DataAgent X spots those issues and tells you what to do next.
+            <p className="text-slate-400 text-base leading-relaxed">
+              No setup. No integrations required. Just upload your Shopify export and get a full AI report instantly.
             </p>
-            <div className="space-y-5">
-              {[
-                { color: "bg-emerald-400", title: "Predict customer churn", desc: "Identify high-risk buyers before they stop returning." },
-                { color: "bg-indigo-400",  title: "Detect hidden revenue leaks", desc: "Spot discount dependency, concentration risk, and weak repeat purchases." },
-                { color: "bg-purple-400",  title: "Get AI growth actions", desc: "Receive strategic recommendations instead of messy dashboards." },
-              ].map(item => (
-                <div key={item.title} className="flex items-start gap-4">
-                  <div className={`w-3 h-3 rounded-full ${item.color} mt-2 flex-shrink-0`} />
-                  <div>
-                    <h4 className="font-bold text-white mb-1">{item.title}</h4>
-                    <p className="text-slate-500 text-sm leading-relaxed">{item.desc}</p>
-                  </div>
+          </div>
+        
+          <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto relative">
+            
+            {/* Connector line */}
+            <div className="hidden md:block absolute top-12 left-[33%] right-[33%] h-px bg-gradient-to-r from-indigo-500/30 via-indigo-500/60 to-indigo-500/30" />
+        
+            {[
+              {
+                step: "01",
+                icon: "📁",
+                title: "Upload Your Data",
+                desc: "Export your Shopify orders as CSV — or connect your store directly. Takes 30 seconds.",
+                detail: "Supports: orders CSV, customer CSV, Shopify direct sync",
+                color: "from-indigo-500/20 to-indigo-500/5",
+                border: "border-indigo-500/20",
+              },
+              {
+                step: "02",
+                icon: "🤖",
+                title: "AI Analyzes Everything",
+                desc: "Our ML models train on your data, detect patterns, and flag risks automatically.",
+                detail: "XGBoost + LightGBM ensemble, OpenAI insights layer",
+                color: "from-violet-500/20 to-violet-500/5",
+                border: "border-violet-500/20",
+              },
+              {
+                step: "03",
+                icon: "📊",
+                title: "Get Actionable Report",
+                desc: "See exactly which customers will churn, where revenue is leaking, and what to fix first.",
+                detail: "Churn scores, VIP list, revenue forecast, AI copilot",
+                color: "from-emerald-500/20 to-emerald-500/5",
+                border: "border-emerald-500/20",
+              },
+            ].map((item, i) => (
+              <motion.div
+                key={i}
+                initial={{ opacity: 0, y: 24 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: i * 0.15 }}
+                className={`relative p-8 rounded-[32px] bg-gradient-to-b ${item.color} border ${item.border} backdrop-blur-xl`}
+              >
+                <div className="flex items-center justify-between mb-6">
+                  <span className="text-4xl">{item.icon}</span>
+                  <span className="text-[10px] font-black text-slate-600 tracking-widest">STEP {item.step}</span>
                 </div>
-              ))}
-            </div>
+                <h3 className="text-xl font-black text-white mb-3">{item.title}</h3>
+                <p className="text-slate-400 text-sm leading-relaxed mb-4">{item.desc}</p>
+                <p className="text-[11px] text-slate-600 border-t border-white/5 pt-4">{item.detail}</p>
+              </motion.div>
+            ))}
+          </div>
+        
+          {/* What you get */}
+          <div className="mt-16 max-w-4xl mx-auto grid md:grid-cols-2 gap-4">
+            {[
+              { icon: "🎯", title: "Churn Risk Scores", desc: "Every customer gets a churn probability score with explanation." },
+              { icon: "💰", title: "Revenue Forecast", desc: "7-day revenue prediction with confidence bands." },
+              { icon: "👑", title: "VIP Customer List", desc: "Your top buyers ranked by lifetime value and loyalty." },
+              { icon: "🔍", title: "Money Leak Detection", desc: "Spots discount dependency, concentration risk, weak retention." },
+              { icon: "🤖", title: "AI Business Copilot", desc: "Ask anything about your store — get data-grounded answers." },
+              { icon: "📄", title: "PDF Export", desc: "Download executive-style report to share with your team." },
+            ].map((item, i) => (
+              <div key={i} className="flex items-start gap-4 p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:border-white/[0.10] transition-all">
+                <span className="text-2xl flex-shrink-0">{item.icon}</span>
+                <div>
+                  <h4 className="font-bold text-white text-sm mb-1">{item.title}</h4>
+                  <p className="text-slate-500 text-xs leading-relaxed">{item.desc}</p>
+                </div>
+              </div>
+            ))}
           </div>
         </section>
 
