@@ -125,95 +125,89 @@ def _compute_repeat_rate(df: pd.DataFrame) -> float:
     return round((repeat / total) * 100, 1)
 
 
-
-
-
-
 def _prophet_forecast(df_snap: pd.DataFrame, rev_col: str, report_id: str):
     """
-    Run Prophet on daily revenue. Returns tuple of:
-    (forecast, upper, lower, dates, growth_pct, confidence_label)
+    Simple ElasticNet-based forecast — works on any Python version.
+    Replaces Prophet which has Python 3.14 incompatibility.
     """
     try:
-        from prophet import Prophet  # lazy import — avoid crash if not installe
-      
+        from sklearn.linear_model import ElasticNet
+        from sklearn.preprocessing import StandardScaler
+
+        date_col = next((c for c in df_snap.columns if "date" in c.lower()), None)
+        if date_col is None or rev_col not in df_snap.columns:
+            return [], [], [], [], 0.0, "medium"
+
         df_ts = df_snap.copy()
-        date_col = next((c for c in df_ts.columns if "date" in c.lower()), None)
-        if date_col is None:
-            return [], [], [], [], 0.0, "medium"
-
         df_ts[date_col] = pd.to_datetime(df_ts[date_col], errors="coerce", dayfirst=True)
-        prophet_df = (
-            df_ts.dropna(subset=[date_col])
-            .groupby(date_col)[rev_col].sum()
+        df_ts = df_ts.dropna(subset=[date_col])
+
+        # Daily revenue
+        daily = (
+            df_ts.groupby(date_col)[rev_col].sum()
             .reset_index()
-            .rename(columns={date_col: "ds", rev_col: "y"})
-            .sort_values("ds")
+            .sort_values(date_col)
         )
 
-        # Resample to daily WITHOUT injecting fake zeros
-        prophet_df = (
-            prophet_df.set_index("ds")
-            .resample("D").sum()
-            .reset_index()
-        )
-        # Replace 0s that come from missing days with NaN so Prophet handles them
-        prophet_df["y"] = prophet_df["y"].replace(0, np.nan)
-        prophet_df = prophet_df.dropna(subset=["y"])
-
-        if len(prophet_df) < 14:
-            logger.warning("[%s] Not enough days for Prophet (%d)", report_id, len(prophet_df))
+        if len(daily) < 14:
             return [], [], [], [], 0.0, "medium"
 
-        m = Prophet(
-            daily_seasonality=True,
-            weekly_seasonality=True,
-            yearly_seasonality=len(prophet_df) > 180,
-            interval_width=0.85,
-            changepoint_prior_scale=0.05,
+        # Features: day index, day of week, day of month
+        daily["t"]       = np.arange(len(daily))
+        daily["dow"]     = daily[date_col].dt.dayofweek
+        daily["dom"]     = daily[date_col].dt.day
+        daily["month"]   = daily[date_col].dt.month
+
+        X = daily[["t", "dow", "dom", "month"]].values
+        y = daily[rev_col].values
+
+        # Scale
+        scaler_X = StandardScaler()
+        scaler_y = StandardScaler()
+        X_scaled = scaler_X.fit_transform(X)
+        y_scaled = scaler_y.fit_transform(y.reshape(-1, 1)).ravel()
+
+        # Fit
+        model = ElasticNet(alpha=0.1, l1_ratio=0.5, max_iter=2000)
+        model.fit(X_scaled, y_scaled)
+
+        # Predict next 7 days
+        last_date = daily[date_col].max()
+        future_dates = pd.date_range(
+            start=last_date + pd.Timedelta(days=1),
+            periods=7, freq="D"
         )
-        m.fit(prophet_df)
 
-       
-        future    = m.make_future_dataframe(periods=7, freq="D")
-        all_pred  = m.predict(future)
+        t_start = len(daily)
+        future_X = np.array([
+            [t_start + i, d.dayofweek, d.day, d.month]
+            for i, d in enumerate(future_dates)
+        ])
 
-        # FIX: Only show truly future dates from today
-        # Old: .tail(7) returned last 7 rows which could be Dec 2024
-        # if dataset ends in Dec 2024
-        today = pd.Timestamp.now().normalize()
-        future_rows = all_pred[all_pred["ds"] >= today]
+        future_X_scaled = scaler_X.transform(future_X)
+        preds_scaled    = model.predict(future_X_scaled)
+        preds           = scaler_y.inverse_transform(
+            preds_scaled.reshape(-1, 1)
+        ).ravel()
 
-        if len(future_rows) >= 3:
-            fc_df = future_rows.head(7)
-        else:
-            # Fallback for old datasets — still use tail(7)
-            fc_df = all_pred.tail(7)
-
-        forecast       = [round(max(float(v), 0), 2) for v in fc_df["yhat"]]
-        forecast_upper = [round(max(float(v), 0), 2) for v in fc_df["yhat_upper"]]
-        forecast_lower = [round(max(float(v), 0), 2) for v in fc_df["yhat_lower"]]
-        forecast_dates = [d.strftime("%Y-%m-%d") for d in fc_df["ds"]]
+        # Confidence bands (±15%)
+        forecast       = [round(max(float(v), 0), 2) for v in preds]
+        forecast_upper = [round(v * 1.15, 2) for v in forecast]
+        forecast_lower = [round(v * 0.85, 2) for v in forecast]
+        forecast_dates = [d.strftime("%Y-%m-%d") for d in future_dates]
 
         growth = 0.0
         if len(forecast) >= 2 and forecast[0] > 0:
             growth = round(((forecast[-1] - forecast[0]) / forecast[0]) * 100, 1)
 
-        avg_spread = np.mean([abs(u - l) for u, l in zip(forecast_upper, forecast_lower)])
-        avg_fc     = np.mean(forecast) if forecast else 0
-        if avg_fc > 0:
-            ratio = avg_spread / avg_fc
-            conf  = "high" if ratio < 0.15 else "medium" if ratio < 0.30 else "low"
-        else:
-            conf = "medium"
+        # Confidence based on data size
+        conf = "high" if len(daily) > 60 else "medium" if len(daily) > 30 else "low"
 
         return forecast, forecast_upper, forecast_lower, forecast_dates, growth, conf
 
     except Exception as exc:
-        logger.warning("[%s] Prophet failed: %s", report_id, exc)
+        logger.warning("[%s] Forecast failed: %s", report_id, exc)
         return [], [], [], [], 0.0, "medium"
-
-
 # ─────────────────────────────────────────────
 # MAIN ENTRY POINT
 # ─────────────────────────────────────────────
