@@ -867,7 +867,9 @@ export default function Dashboard() {
                   </div>
                  
                   <div className="w-full min-h-[320px]">
-                    <ForecastChart result={selectedReport} />
+                     <ForecastChart result={selectedReport} currency={currency} />
+
+                    
                   </div>
                   <div className="flex items-center gap-5 mt-4 text-[11px] text-slate-500">
                     <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 bg-indigo-500 rounded-full inline-block" /> Forecast</span>
