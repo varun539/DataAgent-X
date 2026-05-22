@@ -3,355 +3,355 @@ from __future__ import annotations
 import io
 import logging
 from datetime import datetime
+from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import inch
 from reportlab.platypus import (
-    Paragraph,
-    SimpleDocTemplate,
-    Spacer,
-    Table,
-    TableStyle,
+    Paragraph, SimpleDocTemplate, Spacer,
+    Table, TableStyle, HRFlowable,
 )
-from reportlab.lib.styles import getSampleStyleSheet
 
 from app.core.supabase import get_supabase_admin
 
 router = APIRouter()
-
 logger = logging.getLogger("dataagentx.export")
 
 
 # ─────────────────────────────────────────────
-# PDF EXPORT
+# MODELS
+# ─────────────────────────────────────────────
+
+class QAItem(BaseModel):
+    question: str
+    answer: str
+
+class PDFRequest(BaseModel):
+    qa_pairs: Optional[List[QAItem]] = []
+
+
+# ─────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────
+
+def _safe(val, fallback="N/A"):
+    if val is None:
+        return fallback
+    # Replace rupee symbol with plain text for PDF compatibility
+    return str(val).replace("₹", "Rs.").replace("■", "")
+
+
+def _section(elements, styles, title: str):
+    elements.append(Spacer(1, 16))
+    elements.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#e2e8f0")))
+    elements.append(Spacer(1, 8))
+    elements.append(Paragraph(f"<b>{title}</b>", styles["Heading2"]))
+    elements.append(Spacer(1, 8))
+
+
+# ─────────────────────────────────────────────
+# PDF EXPORT — GET (no Q&A)
 # ─────────────────────────────────────────────
 
 @router.get("/pdf/{report_id}")
-async def export_pdf(report_id: str):
+async def export_pdf_get(report_id: str):
+    return await _build_pdf(report_id, qa_pairs=[])
 
+
+# ─────────────────────────────────────────────
+# PDF EXPORT — POST (with Q&A)
+# ─────────────────────────────────────────────
+
+@router.post("/pdf/{report_id}")
+async def export_pdf_post(report_id: str, body: PDFRequest):
+    return await _build_pdf(report_id, qa_pairs=body.qa_pairs or [])
+
+
+# ─────────────────────────────────────────────
+# CORE PDF BUILDER
+# ─────────────────────────────────────────────
+
+async def _build_pdf(report_id: str, qa_pairs: list):
     try:
-
         supabase = get_supabase_admin()
-
         response = (
-            supabase
-            .table("reports")
+            supabase.table("reports")
             .select("*")
             .eq("id", report_id)
             .limit(1)
             .execute()
         )
-
         rows = response.data or []
-
         if not rows:
-            raise HTTPException(
-                status_code=404,
-                detail="Report not found",
-            )
+            raise HTTPException(status_code=404, detail="Report not found")
 
         report = rows[0]["report_data"]
 
-        # ─────────────────────────────────────
-        # PDF BUFFER
-        # ─────────────────────────────────────
-
         buffer = io.BytesIO()
-
         doc = SimpleDocTemplate(
             buffer,
             pagesize=letter,
-            rightMargin=40,
-            leftMargin=40,
-            topMargin=40,
-            bottomMargin=30,
+            rightMargin=48,
+            leftMargin=48,
+            topMargin=48,
+            bottomMargin=36,
         )
 
         styles = getSampleStyleSheet()
 
+        # Custom styles
+        styles.add(ParagraphStyle(
+            name="SmallGrey",
+            parent=styles["Normal"],
+            fontSize=8,
+            textColor=colors.HexColor("#94a3b8"),
+        ))
+        styles.add(ParagraphStyle(
+            name="TableCell",
+            parent=styles["Normal"],
+            fontSize=9,
+            leading=13,
+        ))
+        styles.add(ParagraphStyle(
+            name="QQuestion",
+            parent=styles["Normal"],
+            fontSize=10,
+            fontName="Helvetica-Bold",
+            textColor=colors.HexColor("#4F46E5"),
+            spaceAfter=4,
+        ))
+        styles.add(ParagraphStyle(
+            name="QAnswer",
+            parent=styles["Normal"],
+            fontSize=9,
+            leading=14,
+            textColor=colors.HexColor("#1e293b"),
+            spaceAfter=10,
+        ))
+
         elements = []
+        currency = _safe(report.get("currency", ""), "")
 
-        # ─────────────────────────────────────
-        # TITLE
-        # ─────────────────────────────────────
-
-        title = Paragraph(
-            "<b>DataAgent X Executive Intelligence Report</b>",
+        # ── HEADER ──────────────────────────────
+        elements.append(Paragraph(
+            "<b>DataAgent X</b> · Executive Intelligence Report",
             styles["Title"],
-        )
-
-        elements.append(title)
-
-        elements.append(Spacer(1, 18))
-
-        generated = datetime.utcnow().strftime(
-            "%d %B %Y"
-        )
-
-        elements.append(
-            Paragraph(
-                f"Generated: {generated}",
-                styles["Normal"],
-            )
-        )
-
+        ))
+        elements.append(Spacer(1, 4))
+        elements.append(Paragraph(
+            f"Generated: {datetime.utcnow().strftime('%d %B %Y')}",
+            styles["SmallGrey"],
+        ))
         elements.append(Spacer(1, 20))
 
-        # ─────────────────────────────────────
-        # AI SUMMARY
-        # ─────────────────────────────────────
+        # ── AI EXECUTIVE SUMMARY ─────────────────
+        _section(elements, styles, "AI Executive Summary")
+        ai_summary = _safe(report.get("ai_summary", "No AI summary available."))
+        elements.append(Paragraph(ai_summary, styles["BodyText"]))
 
-        ai_summary = report.get(
-            "ai_summary",
-            "No AI summary available.",
-        )
+        # ── KPI SNAPSHOT ─────────────────────────
+        _section(elements, styles, "KPI Snapshot")
 
-        elements.append(
-            Paragraph(
-                "<b>AI Executive Summary</b>",
-                styles["Heading2"],
-            )
-        )
+        retention = report.get("retention_metrics", {}) or {}
+        overview  = (report.get("overview", {}) or {}).get("kpis", {}) or {}
+        forecast  = report.get("monthly_revenue_forecast", 0)
+        aov       = report.get("average_order_value", 0)
+        churn     = report.get("predicted_churn_risk", 0)
+        repeat    = report.get("repeat_customer_rate", 0)
+        health    = report.get("customer_health_score",
+                    retention.get("customer_health_score", "N/A"))
 
-        elements.append(
-            Paragraph(
-                ai_summary,
-                styles["BodyText"],
-            )
-        )
-
-        elements.append(Spacer(1, 20))
-
-        # ─────────────────────────────────────
-        # KPI TABLE
-        # ─────────────────────────────────────
-
-        retention = report.get(
-            "retention_metrics",
-            {},
-        )
-
-        overview = (
-            report.get("overview", {})
-            .get("kpis", {})
-        )
-
-        forecast = report.get(
-            "monthly_revenue_forecast",
-            0,
-        )
-
-        table_data = [
-
+        kpi_data = [
             ["Metric", "Value"],
-
-            [
-                "Revenue Forecast",
-                f"{report.get('currency', '')} {forecast}",
-            ],
-
-            [
-                "Customer Health Score",
-                str(
-                    retention.get(
-                        "customer_health_score",
-                        "N/A",
-                    )
-                ),
-            ],
-
-            [
-                "Repeat Customer Rate",
-                str(
-                    retention.get(
-                        "repeat_customer_rate",
-                        "N/A",
-                    )
-                ),
-            ],
-
-            [
-                "High Risk Customers",
-                str(
-                    retention.get(
-                        "high_risk_customers",
-                        "N/A",
-                    )
-                ),
-            ],
-
-            [
-                "Top Driver",
-                str(
-                    overview.get(
-                        "top_driver",
-                        "Unknown",
-                    )
-                ),
-            ],
+            ["Monthly Revenue Forecast",
+             f"{currency} {round(float(forecast), 2):,}" if forecast else "N/A"],
+            ["Average Order Value",
+             f"{currency} {round(float(aov), 2):,}" if aov else "N/A"],
+            ["Churn Risk",       f"{churn}%"],
+            ["Repeat Customer Rate", f"{repeat}%"],
+            ["Customer Health Score", f"{health}%"],
+            ["High Risk Customers",
+             str(retention.get("high_risk_customers", "N/A"))],
+            ["Top Revenue Driver",
+             _safe(overview.get("top_driver", "Unknown"))],
         ]
 
-        table = Table(
-            table_data,
-            colWidths=[220, 220],
-        )
+        kpi_table = Table(kpi_data, colWidths=[240, 220])
+        kpi_table.setStyle(TableStyle([
+            ("BACKGROUND",    (0, 0), (-1, 0),  colors.HexColor("#4F46E5")),
+            ("TEXTCOLOR",     (0, 0), (-1, 0),  colors.white),
+            ("FONTNAME",      (0, 0), (-1, 0),  "Helvetica-Bold"),
+            ("FONTSIZE",      (0, 0), (-1, 0),  10),
+            ("BOTTOMPADDING", (0, 0), (-1, 0),  10),
+            ("TOPPADDING",    (0, 0), (-1, 0),  10),
+            ("BACKGROUND",    (0, 1), (-1, -1), colors.HexColor("#f8fafc")),
+            ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+             [colors.HexColor("#f8fafc"), colors.white]),
+            ("GRID",          (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+            ("FONTSIZE",      (0, 1), (-1, -1), 9),
+            ("TOPPADDING",    (0, 1), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 1), (-1, -1), 7),
+            ("LEFTPADDING",   (0, 0), (-1, -1), 10),
+        ]))
+        elements.append(kpi_table)
 
-        table.setStyle(
+        # ── AT-RISK CUSTOMERS ────────────────────
+        risky = (report.get("customer_segments", {}) or {}).get("risky", []) or []
+        if risky:
+            _section(elements, styles, "At-Risk Customers")
+            risk_data = [["Customer ID", "Churn Risk", "Inactive Days", "Reason"]]
+            for c in risky[:8]:
+                risk_data.append([
+                    _safe(c.get("id", "Unknown")),
+                    f"{round(float(c.get('score', 0)) * 100, 1)}%",
+                    str(c.get("inactive_days", "N/A")),
+                    _safe(c.get("reason", "Declining activity"))[:60],
+                ])
+            risk_table = Table(risk_data, colWidths=[90, 70, 80, 220])
+            risk_table.setStyle(TableStyle([
+                ("BACKGROUND",    (0, 0), (-1, 0),  colors.HexColor("#ef4444")),
+                ("TEXTCOLOR",     (0, 0), (-1, 0),  colors.white),
+                ("FONTNAME",      (0, 0), (-1, 0),  "Helvetica-Bold"),
+                ("FONTSIZE",      (0, 0), (-1, -1), 8),
+                ("GRID",          (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+                 [colors.HexColor("#fff5f5"), colors.white]),
+                ("TOPPADDING",    (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 8),
+            ]))
+            elements.append(risk_table)
 
-            TableStyle([
+        # ── VIP CUSTOMERS ────────────────────────
+        loyal = (report.get("customer_segments", {}) or {}).get("loyal", []) or []
+        if loyal:
+            _section(elements, styles, "VIP Customers")
+            vip_data = [["Customer ID", "Total Spend", "Orders", "VIP Score"]]
+            for c in loyal[:8]:
+                spend = c.get("total_spend", 0)
+                vip_data.append([
+                    _safe(c.get("id", "Unknown")),
+                    f"{currency} {round(float(spend), 2):,}" if spend else "N/A",
+                    str(c.get("orders", "N/A")),
+                    str(round(float(c.get("vip_score", 0)), 1)),
+                ])
+            vip_table = Table(vip_data, colWidths=[120, 130, 80, 130])
+            vip_table.setStyle(TableStyle([
+                ("BACKGROUND",    (0, 0), (-1, 0),  colors.HexColor("#f59e0b")),
+                ("TEXTCOLOR",     (0, 0), (-1, 0),  colors.white),
+                ("FONTNAME",      (0, 0), (-1, 0),  "Helvetica-Bold"),
+                ("FONTSIZE",      (0, 0), (-1, -1), 8),
+                ("GRID",          (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+                 [colors.HexColor("#fffbeb"), colors.white]),
+                ("TOPPADDING",    (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 8),
+            ]))
+            elements.append(vip_table)
 
-                (
-                    "BACKGROUND",
-                    (0, 0),
-                    (-1, 0),
-                    colors.HexColor("#4F46E5"),
-                ),
+        # ── GROWTH DRIVERS ───────────────────────
+        feature_imp = report.get("feature_importance", []) or []
+        if feature_imp:
+            _section(elements, styles, "Growth Drivers")
+            driver_data = [["Driver", "Impact"]]
+            for item in feature_imp[:6]:
+                if isinstance(item, dict):
+                    name = item.get("feature", "Unknown")
+                    val  = item.get("importance", 0)
+                else:
+                    name, val = item[0], item[1]
+                driver_data.append([
+                    _safe(name),
+                    f"{round(float(val) * 100, 1)}%",
+                ])
+            driver_table = Table(driver_data, colWidths=[300, 160])
+            driver_table.setStyle(TableStyle([
+                ("BACKGROUND",    (0, 0), (-1, 0),  colors.HexColor("#4F46E5")),
+                ("TEXTCOLOR",     (0, 0), (-1, 0),  colors.white),
+                ("FONTNAME",      (0, 0), (-1, 0),  "Helvetica-Bold"),
+                ("FONTSIZE",      (0, 0), (-1, -1), 9),
+                ("GRID",          (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                ("ROWBACKGROUNDS",(0, 1), (-1, -1),
+                 [colors.HexColor("#f5f3ff"), colors.white]),
+                ("TOPPADDING",    (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                ("LEFTPADDING",   (0, 0), (-1, -1), 10),
+            ]))
+            elements.append(driver_table)
 
-                (
-                    "TEXTCOLOR",
-                    (0, 0),
-                    (-1, 0),
-                    colors.white,
-                ),
+        # ── MONEY LEAKS ──────────────────────────
+        money_leaks = report.get("money_leaks", []) or []
+        if money_leaks:
+            _section(elements, styles, "Money Leak Detection")
+            for leak in money_leaks[:5]:
+                sev   = _safe(leak.get("severity", "low")).upper()
+                title = _safe(leak.get("title", ""))
+                msg   = _safe(leak.get("message", ""))
+                color = "#ef4444" if sev == "HIGH" else "#f59e0b" if sev == "MEDIUM" else "#22c55e"
+                elements.append(Paragraph(
+                    f'<font color="{color}"><b>[{sev}]</b></font> <b>{title}</b>',
+                    styles["BodyText"],
+                ))
+                elements.append(Paragraph(msg, styles["SmallGrey"]))
+                elements.append(Spacer(1, 6))
 
-                (
-                    "GRID",
-                    (0, 0),
-                    (-1, -1),
-                    1,
-                    colors.grey,
-                ),
-
-                (
-                    "FONTNAME",
-                    (0, 0),
-                    (-1, 0),
-                    "Helvetica-Bold",
-                ),
-
-                (
-                    "BOTTOMPADDING",
-                    (0, 0),
-                    (-1, 0),
-                    10,
-                ),
-
-                (
-                    "BACKGROUND",
-                    (0, 1),
-                    (-1, -1),
-                    colors.HexColor("#F8FAFC"),
-                ),
-            ])
-        )
-
-        elements.append(
-            Paragraph(
-                "<b>KPI Snapshot</b>",
-                styles["Heading2"],
-            )
-        )
-
-        elements.append(table)
-
-        elements.append(Spacer(1, 24))
-
-        # ─────────────────────────────────────
-        # INSIGHTS
-        # ─────────────────────────────────────
-
-        insights = report.get(
-            "insights",
-            []
-        )
-
-        if insights:
-
-            elements.append(
-                Paragraph(
-                    "<b>Business Insights</b>",
-                    styles["Heading2"],
-                )
-            )
-
-            for item in insights[:10]:
-
-                elements.append(
-                    Paragraph(
-                        f"• {item}",
-                        styles["BodyText"],
-                    )
-                )
-
-                elements.append(
-                    Spacer(1, 6)
-                )
-
-        elements.append(Spacer(1, 20))
-
-        # ─────────────────────────────────────
-        # RECOMMENDATIONS
-        # ─────────────────────────────────────
-
-        recommendations = report.get(
-            "recommendations",
-            []
-        )
-
+        # ── AI RECOMMENDATIONS ───────────────────
+        recommendations = report.get("recommendations", []) or []
         if recommendations:
+            _section(elements, styles, "AI Recommendations")
+            for item in recommendations[:6]:
+                elements.append(Paragraph(f"• {_safe(item)}", styles["BodyText"]))
+                elements.append(Spacer(1, 5))
 
-            elements.append(
-                Paragraph(
-                    "<b>AI Recommendations</b>",
-                    styles["Heading2"],
-                )
-            )
+        # ── AI COPILOT Q&A ───────────────────────
+        if qa_pairs:
+            _section(elements, styles, "AI Copilot Insights")
+            elements.append(Paragraph(
+                "Questions and answers from your AI Business Copilot session:",
+                styles["SmallGrey"],
+            ))
+            elements.append(Spacer(1, 10))
+            for i, qa in enumerate(qa_pairs):
+                elements.append(Paragraph(
+                    f"Q{i+1}: {_safe(qa.question)}",
+                    styles["QQuestion"],
+                ))
+                elements.append(Paragraph(
+                    _safe(qa.answer),
+                    styles["QAnswer"],
+                ))
 
-            for item in recommendations[:10]:
+        # ── FOOTER ──────────────────────────────
+        elements.append(Spacer(1, 24))
+        elements.append(HRFlowable(width="100%", thickness=0.5,
+                                   color=colors.HexColor("#e2e8f0")))
+        elements.append(Spacer(1, 6))
+        elements.append(Paragraph(
+            "Generated by DataAgent X · dataagentx.app · Confidential",
+            styles["SmallGrey"],
+        ))
 
-                elements.append(
-                    Paragraph(
-                        f"• {item}",
-                        styles["BodyText"],
-                    )
-                )
-
-                elements.append(
-                    Spacer(1, 6)
-                )
-
-        # ─────────────────────────────────────
-        # BUILD PDF
-        # ─────────────────────────────────────
-
+        # ── BUILD ────────────────────────────────
         doc.build(elements)
-
         buffer.seek(0)
 
         return StreamingResponse(
-
             buffer,
-
             media_type="application/pdf",
-
             headers={
                 "Content-Disposition":
-                f"attachment; filename=report_{report_id}.pdf"
+                f"attachment; filename=dataagentx-report-{report_id[:8]}.pdf"
             },
         )
 
     except HTTPException:
         raise
-
     except Exception as exc:
-
-        logger.exception(
-            "PDF export failed"
-        )
-
-        raise HTTPException(
-            status_code=500,
-            detail=f"PDF export failed: {exc}",
-        )
+        logger.exception("PDF export failed")
+        raise HTTPException(status_code=500, detail=f"PDF export failed: {exc}")
