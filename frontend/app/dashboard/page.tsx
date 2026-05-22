@@ -703,8 +703,8 @@ export default function Dashboard() {
         
             {/* PDF Download */}
             {selectedReport && (
-              <DownloadReport
-                reportId={selectedReport.session_id || ""}
+                 <DownloadReport
+                reportId={selectedReport.session_id || (selectedReport as any).id || ""}
                 plan={userPlan}
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
