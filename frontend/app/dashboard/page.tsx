@@ -244,7 +244,7 @@ function ComparePanel({ current, previous }: { current: AnalysisResult; previous
       label: "Revenue Forecast",
       curr: current.monthly_revenue_forecast ?? 0,
       prev: previous.monthly_revenue_forecast ?? 0,
-      fmt: (v: number) => `₹${v.toLocaleString()}`,
+      fmt: (v: number) => `${currency}${v.toLocaleString()}`,
       goodIfPositive: true,
     },
     {
@@ -388,6 +388,9 @@ export default function Dashboard() {
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
+  const currency = selectedReport?.currency || ""
+
+  
 
   // API helpers
   const _fetchReports = async (uid: string, limit = 20) => {
@@ -812,7 +815,7 @@ export default function Dashboard() {
                 <KpiCard
                   label="Revenue Forecast"
                   value={selectedReport.monthly_revenue_forecast || 0}
-                  prefix="₹"
+                  prefix={currency}
                   icon={TrendingUp}
                   accentColor="text-emerald-400"
                   sublabel={forecastConf === "high" ? "High confidence" : forecastConf === "medium" ? "Moderate confidence" : "Lower confidence"}
@@ -821,7 +824,7 @@ export default function Dashboard() {
                 <KpiCard
                   label="Avg Order Value"
                   value={selectedReport.average_order_value || 0}
-                  prefix="₹"
+                  prefix={currency}
                   icon={Download}
                   accentColor="text-indigo-400"
                   sublabel="Revenue per order"
