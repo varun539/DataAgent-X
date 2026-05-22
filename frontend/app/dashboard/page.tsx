@@ -229,7 +229,7 @@ function GrowthDrivers({ features }: { features: AnalysisResult["feature_importa
 // ─────────────────────────────────────────────
 // COMPARISON PANEL
 // ─────────────────────────────────────────────
-function ComparePanel({ current, previous }: { current: AnalysisResult; previous: AnalysisResult | null }) {
+function ComparePanel({ current, previous, currency }: { current: AnalysisResult; previous: AnalysisResult | null; currency: string; }) {
   if (!previous) {
     return (
       <Card className="flex flex-col items-center justify-center text-center py-12 min-h-[160px]">
@@ -238,7 +238,6 @@ function ComparePanel({ current, previous }: { current: AnalysisResult; previous
       </Card>
     );
   }
-
   const metrics = [
     {
       label: "Revenue Forecast",
@@ -927,8 +926,7 @@ export default function Dashboard() {
               )}
 
               {/* 7. Period Comparison */}
-              <ComparePanel current={selectedReport} previous={comparisonReport} />
-
+              <ComparePanel current={selectedReport} previous={comparisonReport}  currency={currency} />
               {/* 8. AI Copilot */}
               <AICopilot report={selectedReport} />
 
