@@ -1,23 +1,28 @@
 "use client";
 
 import { useState } from "react";
-import { Download, FileText, Loader2, Lock } from "lucide-react";
+import { Download, Loader2, Lock } from "lucide-react";
+
+interface QAItem {
+  question: string;
+  answer: string;
+}
 
 interface DownloadReportProps {
   reportId: string;
-  plan?: string; // "free" | "starter" | "pro"
+  plan?: string;
+  savedQA?: QAItem[];
   onUpgradeClick?: () => void;
 }
 
 export default function DownloadReport({
   reportId,
   plan = "free",
+  savedQA = [],
   onUpgradeClick,
 }: DownloadReportProps) {
-
   const [downloading, setDownloading] = useState(false);
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
   const canDownload = plan === "starter" || plan === "pro";
 
   const handleDownload = async () => {
@@ -25,12 +30,14 @@ export default function DownloadReport({
       onUpgradeClick?.();
       return;
     }
-
     setDownloading(true);
     try {
-      const res = await fetch(`${API_BASE}/export/pdf/${reportId}`);
+      const res = await fetch(`${API_BASE}/export/pdf/${reportId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ qa_pairs: savedQA }),
+      });
       if (!res.ok) throw new Error("Download failed");
-
       const blob = await res.blob();
       const url  = URL.createObjectURL(blob);
       const a    = document.createElement("a");
