@@ -149,7 +149,7 @@ async def export_pdf(report_id: str):
 
             [
                 "Revenue Forecast",
-                f"₹{forecast}",
+                f"{report.get('currency', '')} {forecast}",
             ],
 
             [
