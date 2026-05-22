@@ -387,7 +387,7 @@ export default function Dashboard() {
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
-  const currency = selectedReport?.currency || ""
+  const currency = (selectedReport as any)?.currency || ""
 
   
 
