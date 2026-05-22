@@ -113,6 +113,23 @@ def _find_revenue_col(df: pd.DataFrame) -> str | None:
     return None
 
 
+
+
+
+
+def _detect_currency(df: pd.DataFrame) -> str:
+    cols = " ".join(df.columns).lower()
+    vals = " ".join([str(v) for v in df.select_dtypes(include="object").values.flatten()[:50]]).lower()
+    combined = cols + " " + vals
+    if any(k in combined for k in ["usd", "dollar", "$"]): return "$"
+    if any(k in combined for k in ["eur", "euro", "€"]):   return "€"
+    if any(k in combined for k in ["gbp", "pound", "£"]):  return "£"
+    if any(k in combined for k in ["inr", "rupee", "₹"]):  return "₹"
+    if any(k in combined for k in ["aud"]):                 return "A$"
+    if any(k in combined for k in ["cad"]):                 return "C$"
+    return ""  # no symbol if unknown
+
+
 def _compute_repeat_rate(df: pd.DataFrame) -> float:
     """Always compute from original snapshot — never from mutated df."""
     if "customer_id" not in df.columns:
@@ -625,6 +642,7 @@ async def analyze_dataframe(
                 "action_panel":        action_panel,
                 "rows":                len(orig_df),
                 "features":            X.shape[1],
+                "currency": _detect_currency(orig_df),
             },
 
             "customers": {
