@@ -86,8 +86,12 @@ export async function GET(request: Request) {
     const {
       data: { user },
     } = await supabase.auth.getUser();
-
-    if (!user) {
+    
+    let userId = user?.id;
+    if (!userId) {
+      userId = cookieStore.get("shopify_user_id")?.value;
+    }
+    if (!userId) {
       return NextResponse.redirect(`${origin}/login?error=unauthorized`);
     }
 
@@ -127,7 +131,7 @@ export async function GET(request: Request) {
       .upsert(
         [
           {
-            user_id: user.id,
+            user_id: userId,,
             shop,
             access_token: accessToken,
             sync_enabled: true,
@@ -154,3 +158,4 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/dashboard?error=callback_failed`);
   }
 }
+cookieStore.set("shopify_user_id", "", { maxAge: 0, path: "/" });
