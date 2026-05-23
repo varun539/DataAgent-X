@@ -537,8 +537,10 @@ export default function Dashboard() {
   const connectShopify = () => {
     const shop = getValidShop();
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
-    window.location.assign(`/api/shopify/connect?shop=${encodeURIComponent(shop)}`);
-  };
+    window.location.assign(
+      `/api/shopify/connect?shop=${encodeURIComponent(shop)}&user_id=${encodeURIComponent(userId)}`
+    );
+};
 
   const handleSync = async () => {
     const shop = getValidShop() || stores[0]?.shop || null;
