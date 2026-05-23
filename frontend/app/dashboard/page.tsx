@@ -627,6 +627,8 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#070710] text-white flex font-sans">
+      
+      
 
       {/* Ambient glows */}
       <div className="pointer-events-none fixed inset-0 z-0">
@@ -644,7 +646,7 @@ export default function Dashboard() {
       />
 
       {/* ── MAIN ── */}
-      <main className="relative z-10 flex-1 overflow-y-auto">
+      <main className="relative z-10 flex-1 overflow-y-auto h-screen">
 
        
        {/* ── TOPBAR ── */}
@@ -797,7 +799,7 @@ export default function Dashboard() {
         </AnimatePresence>
 
         {/* ── CONTENT ── */}
-        <div className="p-4 lg:p-8 max-w-7xl mx-auto">
+        <div className="p-4 lg:p-8 max-w-7xl mx-auto pb-8">
           {loading && !selectedReport ? (
             <DashboardSkeleton />
           ) : !selectedReport ? (
@@ -935,8 +937,8 @@ export default function Dashboard() {
               {/* 8. AI Copilot */}
              
               <AICopilot 
-              report={selectedReport}
-              onQAUpdate={(qa) => setSavedQA(qa)}
+                report={selectedReport}
+                onQAUpdate={(qa) => setSavedQA(qa)}
             />
             </motion.div>
           )}
