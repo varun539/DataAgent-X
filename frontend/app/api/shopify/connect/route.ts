@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { createServerClient } from "@supabase/ssr";
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
@@ -7,7 +8,7 @@ export async function GET(req: NextRequest) {
 
   if (!shop) {
     return NextResponse.json(
-      { error: "Missing shop parameter. Please provide your Shopify store URL." },
+      { error: "Missing shop parameter." },
       { status: 400 }
     );
   }
@@ -27,15 +28,31 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const scopes = [
-    "read_orders",
-    "read_products",
-    "read_customers",
-  ].join(",");
+  // Get user session to store user_id in cookie
+  let userId = "";
+  try {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
+    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+      cookies: {
+        get(name: string) {
+          return req.cookies.get(name)?.value;
+        },
+        set() {},
+        remove() {},
+      },
+    });
+
+    const { data: { session } } = await supabase.auth.getSession();
+    userId = session?.user?.id || "";
+  } catch (err) {
+    console.error("Failed to get session in connect:", err);
+  }
+
+  const scopes = ["read_orders", "read_products", "read_customers"].join(",");
   const origin = new URL(req.url).origin;
   const redirectUri = `${origin}/api/shopify/callback`;
-
   const state = crypto.randomBytes(16).toString("hex");
 
   const authUrl = new URL(`https://${shop}/admin/oauth/authorize`);
@@ -46,21 +63,21 @@ export async function GET(req: NextRequest) {
 
   const response = NextResponse.redirect(authUrl.toString());
 
-  response.cookies.set("shopify_oauth_state", state, {
+  const cookieOptions = {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    sameSite: "lax" as const,
     path: "/",
     maxAge: 60 * 10,
-  });
+  };
 
-  response.cookies.set("shopify_oauth_shop", shop, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: 60 * 10,
-  });
+  response.cookies.set("shopify_oauth_state", state, cookieOptions);
+  response.cookies.set("shopify_oauth_shop", shop, cookieOptions);
+
+  // Store user_id so callback can find it even if session is lost
+  if (userId) {
+    response.cookies.set("shopify_user_id", userId, cookieOptions);
+  }
 
   return response;
 }
