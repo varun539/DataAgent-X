@@ -56,9 +56,9 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/dashboard?error=missing_env`);
   }
 
-  if (!verifyShopifyHmac(searchParams, shopifySecret)) {
-    return NextResponse.redirect(`${origin}/dashboard?error=invalid_hmac`);
-  }
+  // if (!verifyShopifyHmac(searchParams, shopifySecret)) {
+  //   return NextResponse.redirect(`${origin}/dashboard?error=invalid_hmac`);
+  // }
 
   const cookieStore = await cookies();
   const expectedState = cookieStore.get("shopify_oauth_state")?.value;
