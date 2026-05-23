@@ -7,10 +7,7 @@ export async function GET(req: NextRequest) {
   const shop = (url.searchParams.get("shop") || "").trim().toLowerCase();
 
   if (!shop) {
-    return NextResponse.json(
-      { error: "Missing shop parameter." },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Missing shop parameter." }, { status: 400 });
   }
 
   if (!shop.endsWith(".myshopify.com")) {
@@ -22,28 +19,23 @@ export async function GET(req: NextRequest) {
 
   const clientId = process.env.SHOPIFY_API_KEY;
   if (!clientId) {
-    return NextResponse.json(
-      { error: "SHOPIFY_API_KEY is not configured." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "SHOPIFY_API_KEY is not configured." }, { status: 500 });
   }
 
-  // Get user session to store user_id in cookie
+  // Get user_id from session
   let userId = "";
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-      cookies: {
-        get(name: string) {
-          return req.cookies.get(name)?.value;
+    const supabase = createServerClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {
+        cookies: {
+          get(name: string) { return req.cookies.get(name)?.value; },
+          set() {},
+          remove() {},
         },
-        set() {},
-        remove() {},
-      },
-    });
-
+      }
+    );
     const { data: { session } } = await supabase.auth.getSession();
     userId = session?.user?.id || "";
   } catch (err) {
@@ -53,8 +45,10 @@ export async function GET(req: NextRequest) {
   const scopes = ["read_orders", "read_products", "read_customers"].join(",");
   const origin = new URL(req.url).origin;
   const redirectUri = `${origin}/api/shopify/callback`;
+
+  // Encode userId in state: "nonce.userId"
   const nonce = crypto.randomBytes(16).toString("hex");
-  const state = `${nonce}.${userId}`;
+  const state = userId ? `${nonce}.${userId}` : nonce;
 
   const authUrl = new URL(`https://${shop}/admin/oauth/authorize`);
   authUrl.searchParams.set("client_id", clientId);
@@ -75,7 +69,7 @@ export async function GET(req: NextRequest) {
   response.cookies.set("shopify_oauth_state", state, cookieOptions);
   response.cookies.set("shopify_oauth_shop", shop, cookieOptions);
 
-  // Store user_id so callback can find it even if session is lost
+  // Also store userId in cookie as backup
   if (userId) {
     response.cookies.set("shopify_user_id", userId, cookieOptions);
   }
