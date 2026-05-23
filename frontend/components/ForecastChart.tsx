@@ -44,7 +44,7 @@ function CustomTooltip({
   active, payload, label, currency = "",
 }: {
   active?: boolean;
-  payload?: any[];
+  payload?: readonly any[];
   label?: string;
   currency?: string;
 }) {
