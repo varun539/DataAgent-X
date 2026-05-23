@@ -53,7 +53,8 @@ export async function GET(req: NextRequest) {
   const scopes = ["read_orders", "read_products", "read_customers"].join(",");
   const origin = new URL(req.url).origin;
   const redirectUri = `${origin}/api/shopify/callback`;
-  const state = crypto.randomBytes(16).toString("hex");
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const state = `${nonce}.${userId}`;
 
   const authUrl = new URL(`https://${shop}/admin/oauth/authorize`);
   authUrl.searchParams.set("client_id", clientId);
