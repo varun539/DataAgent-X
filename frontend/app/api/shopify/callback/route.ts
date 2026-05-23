@@ -40,11 +40,11 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/dashboard?error=missing_params`);
   }
 
-  const shopifySecret      = process.env.SHOPIFY_API_SECRET;
-  const shopifyKey         = process.env.SHOPIFY_API_KEY;
-  const supabaseUrl        = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey    = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const supabaseServiceRole= process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const shopifySecret       = process.env.SHOPIFY_API_SECRET;
+  const shopifyKey          = process.env.SHOPIFY_API_KEY;
+  const supabaseUrl         = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey     = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const supabaseServiceRole = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!shopifySecret || !shopifyKey || !supabaseUrl || !supabaseAnonKey || !supabaseServiceRole) {
     const missing = [
@@ -64,37 +64,41 @@ export async function GET(request: Request) {
 
   const cookieStore = await cookies();
 
-  // State validation
+  // State validation — state format is "nonce.userId"
   const expectedState = cookieStore.get("shopify_oauth_state")?.value;
   const expectedShop  = cookieStore.get("shopify_oauth_shop")?.value;
 
-  if (!expectedState || expectedState !== state || expectedShop !== shop) {
+  const [incomingNonce, userIdFromState] = state.split(".");
+  const expectedNonce = expectedState?.split(".")[0];
+
+  if (!expectedNonce || expectedNonce !== incomingNonce || expectedShop !== shop) {
     return NextResponse.redirect(`${origin}/dashboard?error=invalid_state`);
   }
 
-  // Get user_id — try session first, fall back to cookie
-  let userId = "";
+  // Get user_id — from state first, then session, then cookie
+  let userId = userIdFromState || "";
 
-  try {
-    const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
-      cookies: {
-        get(name: string) { return cookieStore.get(name)?.value; },
-        set(name: string, value: string, options: CookieOptions) {
-          cookieStore.set({ name, value, ...options });
+  if (!userId) {
+    try {
+      const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+        cookies: {
+          get(name: string) { return cookieStore.get(name)?.value; },
+          set(name: string, value: string, options: CookieOptions) {
+            cookieStore.set({ name, value, ...options });
+          },
+          remove(name: string, options: CookieOptions) {
+            cookieStore.set({ name, value: "", ...options });
+          },
         },
-        remove(name: string, options: CookieOptions) {
-          cookieStore.set({ name, value: "", ...options });
-        },
-      },
-    });
-
-    const { data: { user } } = await supabase.auth.getUser();
-    userId = user?.id || "";
-  } catch (err) {
-    console.error("Session fetch failed:", err);
+      });
+      const { data: { user } } = await supabase.auth.getUser();
+      userId = user?.id || "";
+    } catch (err) {
+      console.error("Session fetch failed:", err);
+    }
   }
 
-  // Fallback to cookie stored during connect
+  // Final fallback — cookie set during connect
   if (!userId) {
     userId = cookieStore.get("shopify_user_id")?.value || "";
   }
@@ -154,7 +158,7 @@ export async function GET(request: Request) {
     cookieStore.set("shopify_oauth_shop",  "", { maxAge: 0, path: "/" });
     cookieStore.set("shopify_user_id",     "", { maxAge: 0, path: "/" });
 
-    // Also trigger auto-sync via backend
+    // Trigger auto-sync
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || "https://dataagentx-backend.onrender.com";
       await fetch(`${apiUrl}/shopify/sync?shop=${encodeURIComponent(shop)}`, {
