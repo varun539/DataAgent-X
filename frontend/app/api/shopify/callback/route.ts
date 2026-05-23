@@ -8,10 +8,11 @@ function verifyShopifyHmac(searchParams: URLSearchParams, secret: string) {
   const hmac = searchParams.get("hmac");
   if (!hmac) return false;
 
+  // Shopify requires percent-encoding per RFC 3986
   const message = [...searchParams.entries()]
     .filter(([key]) => key !== "hmac" && key !== "signature")
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${value}`)
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join("&");
 
   const digest = crypto
@@ -19,16 +20,15 @@ function verifyShopifyHmac(searchParams: URLSearchParams, secret: string) {
     .update(message)
     .digest("hex");
 
-  const digestBuffer = Buffer.from(digest, "utf8");
-  const hmacBuffer = Buffer.from(hmac, "utf8");
-
-  if (digestBuffer.length !== hmacBuffer.length) {
+  try {
+    const digestBuffer = Buffer.from(digest, "hex");
+    const hmacBuffer = Buffer.from(hmac, "hex");
+    if (digestBuffer.length !== hmacBuffer.length) return false;
+    return crypto.timingSafeEqual(digestBuffer, hmacBuffer);
+  } catch {
     return false;
   }
-
-  return crypto.timingSafeEqual(digestBuffer, hmacBuffer);
 }
-
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
 
