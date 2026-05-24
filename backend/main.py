@@ -1,7 +1,6 @@
 """
 DataAgent X — main.py (production-ready)
-Fixed: app.state.limiter moved outside FastAPI constructor
-Fixed: CORS credentials logic
+Added: Weekly auto-sync scheduler
 """
 from __future__ import annotations
 
@@ -22,12 +21,13 @@ from app.routers.chat import router as chat_router
 from app.routers.shopify import router as shopify_router
 from app.routers.upload import router as upload_router
 from app.routers.export import router as export_router
+from app.routers.billing import router as billing_router
+from app.scheduler import start_scheduler, stop_scheduler
 
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from app.routers.billing import router as billing_router
 
 load_dotenv()
 
@@ -57,7 +57,22 @@ _validate_env()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("DataAgent X API starting...")
+
+    # Start weekly scheduler
+    try:
+        start_scheduler()
+        logger.info("Scheduler started ✅ — Weekly sync: Mon 2am UTC")
+    except Exception as exc:
+        logger.error("Scheduler failed to start: %s", exc)
+
     yield
+
+    # Shutdown
+    try:
+        stop_scheduler()
+    except Exception:
+        pass
+
     logger.info("DataAgent X API shutting down...")
 
 # ── App ──────────────────────────────────────
@@ -65,7 +80,7 @@ is_prod = os.getenv("ENV") == "production"
 
 app = FastAPI(
     title="DataAgent X API",
-    version="2.2-prod",
+    version="2.3-prod",
     lifespan=lifespan,
     docs_url=None if is_prod else "/docs",
     redoc_url=None if is_prod else "/redoc",
@@ -128,7 +143,7 @@ async def global_error(request: Request, exc: Exception):
 # ── Health ───────────────────────────────────
 @app.get("/")
 def home():
-    return {"status": "DataAgent X running", "version": "2.2-prod"}
+    return {"status": "DataAgent X running", "version": "2.3-prod"}
 
 @app.get("/health")
 def health():
@@ -141,4 +156,4 @@ app.include_router(upload_router,   prefix="/upload",   tags=["Upload"])
 app.include_router(alerts_router,   prefix="/alerts",   tags=["Alerts"])
 app.include_router(shopify_router,  prefix="/shopify",  tags=["Shopify"])
 app.include_router(export_router,   prefix="/export",   tags=["Export"])
-app.include_router(billing_router, prefix="/billing", tags=["Billing"])
+app.include_router(billing_router,  prefix="/billing",  tags=["Billing"])
