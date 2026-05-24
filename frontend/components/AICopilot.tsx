@@ -111,7 +111,7 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
     setLoading(true);
 
     try {
-      const res = await fetch(`${API_BASE}/chat`, {
+      const res = await fetch(`${API_BASE}/chat/`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({
