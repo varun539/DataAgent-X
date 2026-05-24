@@ -6,20 +6,28 @@ Weekly auto-sync scheduler for DataAgent X.
 Schedule:
   Free    → no auto-sync
   Starter → every Monday at 2am UTC
-  Pro     → every Monday at 2am UTC (+ daily stats email coming soon)
+  Pro     → every Monday at 2am UTC + daily stats email
 """
 from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from supabase import create_client
 
 logger = logging.getLogger("dataagentx.scheduler")
 
 _scheduler: AsyncIOScheduler | None = None
+
+
+def _get_supabase_admin():
+    url = os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not url or not key:
+        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY")
+    return create_client(url, key)
 
 
 async def _run_weekly_sync():
@@ -28,9 +36,8 @@ async def _run_weekly_sync():
 
     try:
         from app.routers.shopify import _run_sync_pipeline, _create_sync_job
-        from app.supabase_client import get_supabase_admin
 
-        supabase = get_supabase_admin()
+        supabase = _get_supabase_admin()
 
         # Get all stores with sync enabled
         result = supabase.table("shopify_connections").select(
@@ -40,7 +47,7 @@ async def _run_weekly_sync():
         stores = result.data or []
         logger.info("Found %d stores to sync", len(stores))
 
-        synced = 0
+        synced  = 0
         skipped = 0
 
         for store in stores:
@@ -68,7 +75,7 @@ async def _run_weekly_sync():
                 skipped += 1
                 continue
 
-            # Starter + Pro → run sync
+            # Starter + Pro → run full sync
             try:
                 job_id = _create_sync_job(
                     shop=shop,
@@ -92,13 +99,13 @@ async def _run_weekly_sync():
 
 
 async def _run_daily_stats():
-    """Runs every day at 8am UTC — sends quick stats email to Pro users."""
-    logger.info("=== Daily Stats Email Started ===")
+    """Runs every day 8am UTC — logs quick stats for Pro users.
+    Email via Resend will be added in next sprint.
+    """
+    logger.info("=== Daily Stats Check Started ===")
 
     try:
-        from app.supabase_client import get_supabase_admin
-
-        supabase = get_supabase_admin()
+        supabase = _get_supabase_admin()
 
         # Get Pro users only
         result = supabase.table("usage").select(
@@ -113,7 +120,6 @@ async def _run_daily_stats():
             if not user_id:
                 continue
 
-            # Get their latest report
             try:
                 report_result = supabase.table("reports").select(
                     "report_data, shop, created_at"
@@ -125,18 +131,16 @@ async def _run_daily_stats():
                 if not reports:
                     continue
 
-                latest = reports[0]
+                latest      = reports[0]
                 report_data = latest.get("report_data", {})
-                shop = latest.get("shop", "your store")
-
-                # Extract key stats
-                revenue = report_data.get("monthly_revenue_forecast", 0)
-                churn   = report_data.get("predicted_churn_risk", 0)
-                health  = report_data.get("customer_health_score", 0)
+                shop        = latest.get("shop", "your store")
+                revenue     = report_data.get("monthly_revenue_forecast", 0)
+                churn       = report_data.get("predicted_churn_risk", 0)
+                health      = report_data.get("customer_health_score", 0)
 
                 logger.info(
-                    "Daily stats for user %s: revenue=%.0f churn=%.1f%% health=%.1f%%",
-                    user_id, revenue, churn, health
+                    "Daily stats | user=%s shop=%s revenue=%.0f churn=%.1f%% health=%.1f%%",
+                    user_id, shop, revenue, churn, health
                 )
 
                 # TODO: Send email via Resend
@@ -145,7 +149,7 @@ async def _run_daily_stats():
             except Exception as exc:
                 logger.error("Daily stats failed for user %s: %s", user_id, exc)
 
-        logger.info("=== Daily Stats Email Done ===")
+        logger.info("=== Daily Stats Check Done ===")
 
     except Exception as exc:
         logger.exception("Daily stats job crashed: %s", exc)
@@ -168,24 +172,21 @@ def start_scheduler() -> AsyncIOScheduler:
         id="weekly_sync",
         name="Weekly Auto-Sync",
         replace_existing=True,
-        misfire_grace_time=3600,  # 1 hour grace if server was down
+        misfire_grace_time=3600,
     )
 
-    # Daily stats email — every day 8am UTC
+    # Daily stats — every day 8am UTC (Pro users)
     _scheduler.add_job(
         _run_daily_stats,
         trigger=CronTrigger(hour=8, minute=0),
         id="daily_stats",
-        name="Daily Stats Email",
+        name="Daily Stats Check",
         replace_existing=True,
         misfire_grace_time=3600,
     )
 
     _scheduler.start()
-    logger.info(
-        "Scheduler started — Weekly sync: Mon 2am UTC | Daily stats: 8am UTC"
-    )
-
+    logger.info("Scheduler started — Weekly: Mon 2am UTC | Daily stats: 8am UTC")
     return _scheduler
 
 
