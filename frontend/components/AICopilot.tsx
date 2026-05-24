@@ -109,56 +109,56 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
     setMessages(updatedMessages);
     setMessage("");
     setLoading(true);
-
+    
     try {
       const res = await fetch(`${API_BASE}/chat/`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    message: finalMessage,
-    history: updatedMessages.map(m => ({
-      role: m.role,
-      content: m.content,
-    })),
-    context: {
-      metrics: {
-        monthly_revenue_forecast: report?.monthly_revenue_forecast,
-        average_order_value:      report?.average_order_value,
-        predicted_churn_risk:     report?.predicted_churn_risk,
-        repeat_customer_rate:     report?.repeat_customer_rate,
-        customer_health_score:    report?.customer_health_score,
-        total_revenue:            report?.total_revenue,
-        total_orders:             report?.total_orders,
-        total_customers:          report?.total_customers,
-        high_risk_customers:      report?.high_risk_customers,
-        currency:                 report?.revenue?.currency || "$",
-        
-        // Growth & Products — exact field names from analyzer.py
-        growth_drivers:     report?.feature_importance || [],
-        product_performance: report?.category_impact || [],
-        pricing_impact:     report?.pricing_impact || [],
-        category_impact:    report?.category_impact || [],
-        top_driver:         report?.overview?.kpis?.top_driver,
-        
-        // Customers — exact field names
-        vip_customers:      report?.customer_segments?.loyal || [],
-        at_risk_customers:  report?.customer_segments?.risky || [],
-        customer_segments:  report?.customer_segments || {},
-        
-        // Money leaks & predictions
-        money_leaks:        report?.money_leaks || [],
-        predictions:        report?.forecast || [],
-        revenue_trend:      report?.forecast_growth || 0,
-        
-        // Extra context
-        churn_insights:     report?.churn_insights || [],
-        retention_actions:  report?.retention_actions || [],
-        industry:           report?.industry || "",
-        ai_summary:         report?.ai_summary || "",
-        insights:           report?.insights || [],
-      },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: finalMessage,
+          history: updatedMessages.map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          context: {
+            metrics: {
+              monthly_revenue_forecast: report?.monthly_revenue_forecast,
+              average_order_value:      report?.average_order_value,
+              predicted_churn_risk:     report?.predicted_churn_risk,
+              repeat_customer_rate:     report?.repeat_customer_rate,
+              customer_health_score:    report?.customer_health_score,
+              total_revenue:            report?.total_revenue,
+              total_orders:             report?.total_orders,
+              total_customers:          report?.total_customers,
+              high_risk_customers:      report?.high_risk_customers,
+              currency:                 report?.revenue?.currency || "$",
+              growth_drivers:           report?.feature_importance || [],
+              product_performance:      report?.category_impact || [],
+              pricing_impact:           report?.pricing_impact || [],
+              category_impact:          report?.category_impact || [],
+              top_driver:               report?.overview?.kpis?.top_driver,
+              vip_customers:            report?.customer_segments?.loyal || [],
+              at_risk_customers:        report?.customer_segments?.risky || [],
+              customer_segments:        report?.customer_segments || {},
+              money_leaks:              report?.money_leaks || [],
+              predictions:              report?.forecast || [],
+              revenue_trend:            report?.forecast_growth || 0,
+              churn_insights:           report?.churn_insights || [],
+              retention_actions:        report?.retention_actions || [],
+              industry:                 report?.industry || "",
+              ai_summary:               report?.ai_summary || "",
+              insights:                 report?.insights || [],
+            },
+            insights:       report?.ai_summary || "",
+            schema_profile: report?.schema_profile || [],
+          },
         }),
       });
+  
+  
+        
+
+      
 
       if (!res.ok) throw new Error("Chat request failed");
       const data = await res.json();
