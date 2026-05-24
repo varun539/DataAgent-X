@@ -341,6 +341,31 @@ async def analyze_dataframe(
         customer_segments:   dict       = {"risky": [], "loyal": []}
         customer_df: pd.DataFrame | None = None
         product_breakdown:   list[dict] = []
+# ── Product category breakdown (independent of customer data) ──
+        product_breakdown: list[dict] = []
+        if "product_category" in orig_df.columns and rev_col:
+            try:
+                cat_rev = (
+                    orig_df.groupby("product_category")[rev_col]
+                    .agg(["sum", "count", "mean"])
+                    .reset_index()
+                    .rename(columns={
+                        "sum":   "total_revenue",
+                        "count": "orders",
+                        "mean":  "avg_order",
+                    })
+                    .sort_values("total_revenue", ascending=False)
+                )
+                for _, row in cat_rev.iterrows():
+                    product_breakdown.append({
+                        "category":      str(row["product_category"]),
+                        "total_revenue": round(float(row["total_revenue"]), 2),
+                        "orders":        int(row["orders"]),
+                        "avg_order":     round(float(row["avg_order"]), 2),
+                    })
+                logger.info("[%s] Product breakdown: %d categories", report_id, len(product_breakdown))
+            except Exception as e:
+                logger.warning("Product breakdown failed: %s", e)
 
         if has_customer and has_date:
             try:
@@ -361,26 +386,7 @@ async def analyze_dataframe(
                             "orders":      int(row["orders"]),
                             "vip_score":   float(row.get("vip_score", 0)),
                         })
-                        # Product category breakdown
-         product_breakdown: list[dict] = []
-                if "product_category" in orig_df.columns and rev_col:
-                    try:
-                        cat_rev = (
-                            orig_df.groupby("product_category")[rev_col]
-                            .agg(["sum", "count", "mean"])
-                            .reset_index()
-                            .rename(columns={"sum": "total_revenue", "count": "orders", "mean": "avg_order"})
-                            .sort_values("total_revenue", ascending=False)
-                        )
-                        for _, row in cat_rev.iterrows():
-                            product_breakdown.append({
-                                "category":      str(row["product_category"]),
-                                "total_revenue": round(float(row["total_revenue"]), 2),
-                                "orders":        int(row["orders"]),
-                                "avg_order":     round(float(row["avg_order"]), 2),
-                            })
-                    except Exception as e:
-                        logger.warning("Product breakdown failed: %s", e)
+                  
 
                 # Churn model
                 customer_df = build_customer_features(orig_df)
@@ -532,6 +538,13 @@ async def analyze_dataframe(
             "money_leaks":             [lk["message"] for lk in money_leaks],
             "vip_customers":           [f"{c['id']} | ₹{round(c['total_spend'])}" for c in customer_segments["loyal"][:5]],
             "risky_customers":         [f"{c['id']} ({round(c['score']*100)}% risk)" for c in customer_segments["risky"][:5]],
+            "product_breakdown": product_breakdown,
+            "top_category": product_breakdown[0]["category"] if product_breakdown else "Unknown",
+            "category_revenue": [
+                f"{p['category']}: ${p['total_revenue']:,.0f} ({p['orders']} orders, avg ${p['avg_order']:,.0f})"
+                for p in product_breakdown[:5]
+            ],
+    
         }
 
         try:
@@ -631,7 +644,9 @@ async def analyze_dataframe(
             "sales_actions":            recs[:3],
             "pricing_impact":           pricing_impact,
             "category_impact":          category_impact,
-
+            "product_breakdown":        product_breakdown,
+          
+         
             # ── Nested sections (Shopify sync + future versioning) ──
             "overview": {
                 "industry":        industry,
