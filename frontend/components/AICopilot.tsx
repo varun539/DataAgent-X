@@ -131,23 +131,34 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
         total_orders:             report?.total_orders,
         total_customers:          report?.total_customers,
         high_risk_customers:      report?.high_risk_customers,
-        currency:                 report?.currency,
-        growth_drivers:           report?.growth_drivers || report?.feature_importance || [],
-        product_performance:      report?.product_performance || report?.top_products || [],
-        top_driver:               report?.top_driver,
-        vip_customers:            report?.vip_customers || [],
-        customer_segments:        report?.customer_segments || {},
-        at_risk_customers:        report?.at_risk_customers || [],
-        money_leaks:              report?.money_leaks || [],
-        predictions:              report?.predictions || [],
-        revenue_trend:            report?.period_comparison || {},
-        ...report?.metrics,
+        currency:                 report?.revenue?.currency || "$",
+        
+        // Growth & Products — exact field names from analyzer.py
+        growth_drivers:     report?.feature_importance || [],
+        product_performance: report?.category_impact || [],
+        pricing_impact:     report?.pricing_impact || [],
+        category_impact:    report?.category_impact || [],
+        top_driver:         report?.overview?.kpis?.top_driver,
+        
+        // Customers — exact field names
+        vip_customers:      report?.customer_segments?.loyal || [],
+        at_risk_customers:  report?.customer_segments?.risky || [],
+        customer_segments:  report?.customer_segments || {},
+        
+        // Money leaks & predictions
+        money_leaks:        report?.money_leaks || [],
+        predictions:        report?.forecast || [],
+        revenue_trend:      report?.forecast_growth || 0,
+        
+        // Extra context
+        churn_insights:     report?.churn_insights || [],
+        retention_actions:  report?.retention_actions || [],
+        industry:           report?.industry || "",
+        ai_summary:         report?.ai_summary || "",
+        insights:           report?.insights || [],
       },
-      insights:       report?.ai_summary || report?.insights || "",
-      schema_profile: report?.schema_profile || [],
-    },
-  }),
-});
+        }),
+      });
 
       if (!res.ok) throw new Error("Chat request failed");
       const data = await res.json();
