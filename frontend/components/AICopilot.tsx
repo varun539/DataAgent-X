@@ -112,39 +112,42 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
 
     try {
       const res = await fetch(`${API_BASE}/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: finalMessage,
-          history: updatedMessages,
-          context: {
-            metrics: {
-              monthly_revenue_forecast: report?.monthly_revenue_forecast,
-              average_order_value:      report?.average_order_value,
-              predicted_churn_risk:     report?.predicted_churn_risk,
-              repeat_customer_rate:     report?.repeat_customer_rate,
-              customer_health_score:    report?.customer_health_score,
-              total_revenue:            report?.total_revenue,
-              total_orders:             report?.total_orders,
-              total_customers:          report?.total_customers,
-              high_risk_customers:      report?.high_risk_customers,
-              currency:                 report?.currency,
-              growth_drivers:           report?.growth_drivers || report?.feature_importance || [],
-              product_performance:      report?.product_performance || report?.top_products || [],
-              top_driver:               report?.top_driver,
-              vip_customers:            report?.vip_customers || [],
-              customer_segments:        report?.customer_segments || {},
-              at_risk_customers:        report?.at_risk_customers || [],
-              money_leaks:              report?.money_leaks || [],
-              predictions:              report?.predictions || [],
-              revenue_trend:            report?.period_comparison || {},
-              ...report?.metrics,
-            },
-            insights:       report?.ai_summary || report?.insights || "",
-            schema_profile: report?.schema_profile || [],
-          },
-        }),
-      });
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    message: finalMessage,
+    history: updatedMessages.map(m => ({
+      role: m.role,
+      content: m.content,
+    })),
+    context: {
+      metrics: {
+        monthly_revenue_forecast: report?.monthly_revenue_forecast,
+        average_order_value:      report?.average_order_value,
+        predicted_churn_risk:     report?.predicted_churn_risk,
+        repeat_customer_rate:     report?.repeat_customer_rate,
+        customer_health_score:    report?.customer_health_score,
+        total_revenue:            report?.total_revenue,
+        total_orders:             report?.total_orders,
+        total_customers:          report?.total_customers,
+        high_risk_customers:      report?.high_risk_customers,
+        currency:                 report?.currency,
+        growth_drivers:           report?.growth_drivers || report?.feature_importance || [],
+        product_performance:      report?.product_performance || report?.top_products || [],
+        top_driver:               report?.top_driver,
+        vip_customers:            report?.vip_customers || [],
+        customer_segments:        report?.customer_segments || {},
+        at_risk_customers:        report?.at_risk_customers || [],
+        money_leaks:              report?.money_leaks || [],
+        predictions:              report?.predictions || [],
+        revenue_trend:            report?.period_comparison || {},
+        ...report?.metrics,
+      },
+      insights:       report?.ai_summary || report?.insights || "",
+      schema_profile: report?.schema_profile || [],
+    },
+  }),
+});
 
       if (!res.ok) throw new Error("Chat request failed");
       const data = await res.json();
