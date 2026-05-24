@@ -1,5 +1,5 @@
 """
-backend/app/scheduler.py
+backend/app/cron/scheduler.py
 
 Weekly auto-sync scheduler for DataAgent X.
 
@@ -11,23 +11,14 @@ Schedule:
 from __future__ import annotations
 
 import logging
-import os
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from supabase import create_client
+from app.core.supabase import get_supabase_admin
 
 logger = logging.getLogger("dataagentx.scheduler")
 
 _scheduler: AsyncIOScheduler | None = None
-
-
-def _get_supabase_admin():
-    url = os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-    if not url or not key:
-        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY")
-    return create_client(url, key)
 
 
 async def _run_weekly_sync():
@@ -37,9 +28,8 @@ async def _run_weekly_sync():
     try:
         from app.routers.shopify import _run_sync_pipeline, _create_sync_job
 
-        supabase = _get_supabase_admin()
+        supabase = get_supabase_admin()
 
-        # Get all stores with sync enabled
         result = supabase.table("shopify_connections").select(
             "shop, access_token, user_id, sync_enabled"
         ).eq("sync_enabled", True).execute()
@@ -64,7 +54,6 @@ async def _run_weekly_sync():
                 usage = supabase.table("usage").select(
                     "plan"
                 ).eq("user_id", user_id).limit(1).execute()
-
                 plan = (usage.data or [{}])[0].get("plan", "free")
             except Exception:
                 plan = "free"
@@ -99,15 +88,12 @@ async def _run_weekly_sync():
 
 
 async def _run_daily_stats():
-    """Runs every day 8am UTC — logs quick stats for Pro users.
-    Email via Resend will be added in next sprint.
-    """
+    """Runs every day 8am UTC — logs quick stats for Pro users."""
     logger.info("=== Daily Stats Check Started ===")
 
     try:
-        supabase = _get_supabase_admin()
+        supabase = get_supabase_admin()
 
-        # Get Pro users only
         result = supabase.table("usage").select(
             "user_id, plan"
         ).eq("plan", "pro").execute()
@@ -143,8 +129,7 @@ async def _run_daily_stats():
                     user_id, shop, revenue, churn, health
                 )
 
-                # TODO: Send email via Resend
-                # _send_daily_stats_email(user_id, shop, revenue, churn, health)
+                # TODO: Send email via Resend (next sprint)
 
             except Exception as exc:
                 logger.error("Daily stats failed for user %s: %s", user_id, exc)
