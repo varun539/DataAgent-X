@@ -22,7 +22,7 @@ from app.routers.shopify import router as shopify_router
 from app.routers.upload import router as upload_router
 from app.routers.export import router as export_router
 from app.routers.billing import router as billing_router
-from app.scheduler import start_scheduler, stop_scheduler
+from app.cron.scheduler import start_scheduler, stop_scheduler
 
 from slowapi import Limiter
 from slowapi.util import get_remote_address
