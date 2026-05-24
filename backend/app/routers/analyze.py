@@ -341,27 +341,6 @@ async def get_report(report_id: str):
         )
 
 
-@router.get("/test-email")
-async def test_email():
-    import requests, os
-    resp = requests.post(
-        "https://api.resend.com/emails",
-        headers={
-            "Authorization": f"Bearer {os.getenv('RESEND_API_KEY')}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "from": "onboarding@resend.dev",
-            "to": "varun.dataagentx@gmail.com",
-            "subject": "DataAgent X Test Email",
-            "html": "<h1>Email working! 🚀</h1>",
-        }
-    )
-    return resp.json()
-
-
-
-
 
 
 # ─────────────────────────────────────────────
