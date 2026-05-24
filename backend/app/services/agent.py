@@ -1,71 +1,150 @@
+"""
+backend/app/services/agent.py
+AI Business Copilot — answers any ecommerce question using real report data.
+"""
 from __future__ import annotations
-import logging, os, json, asyncio
+
+import asyncio
+import json
+import logging
+import os
 
 logger = logging.getLogger("dataagentx.agent")
 
 
-# ───────── PROMPT BUILDER ─────────
-def _build_system_prompt(schema_profile=None, metrics=None, insights=None):
+def _build_system_prompt(
+    schema_profile=None,
+    metrics: dict = None,
+    insights: str = None,
+) -> str:
+    """Build a rich system prompt with all available business context."""
 
-    base = (
-        
+    base = """You are an expert ecommerce business analyst and AI copilot for DataAgent X.
+You have access to real store data including orders, customers, revenue, churn predictions, and product performance.
 
-        "You analyze Shopify business intelligence data including:\n"
-        "- revenue trends\n"
-        "- customer retention\n"
-        "- churn risks\n"
-        "- repeat customer behavior\n"
-        "- forecasting\n"
-        "- growth opportunities\n\n"
+YOUR JOB:
+- Answer ANY business question the store owner asks
+- Always use the real data provided below
+- Give specific, actionable advice based on actual numbers
+- Speak like a senior ecommerce consultant
+- Never make up numbers — only use what's in the context
+- If data for a specific question isn't available, say so honestly and give general advice
+- Be concise but insightful (3-5 sentences max per answer)
 
-        "RULES:\n"
-        "- Answer ONLY using provided business context.\n"
-        "- Never invent fake metrics.\n"
-        "- Reference actual KPIs when possible.\n"
-        "- Explain reasoning clearly.\n"
-        "- Prioritize actionable business recommendations.\n"
-        "- Be concise but insightful.\n"
-        "- Speak like a senior ecommerce consultant.\n"
-        "- Avoid generic AI advice.\n\n"
-        )
+TONE: Direct, confident, data-driven. No fluff.
+"""
 
-    parts = []
+    sections = []
 
-    if schema_profile:
-        safe = json.dumps(schema_profile, default=str)[:1200]
-        parts.append(f"DATA:\n{safe}")
-
+    # ── Metrics (KPIs) ──
     if metrics:
-        safe = json.dumps(metrics, default=str)[:800]
-        parts.append(f"METRICS:\n{safe}")
+        try:
+            # Extract all useful fields
+            m = metrics if isinstance(metrics, dict) else {}
 
+            kpis = {
+                "revenue_forecast":      m.get("monthly_revenue_forecast") or m.get("revenue_forecast"),
+                "average_order_value":   m.get("average_order_value") or m.get("aov"),
+                "churn_risk_pct":        m.get("predicted_churn_risk") or m.get("churn_risk"),
+                "repeat_customer_rate":  m.get("repeat_customer_rate"),
+                "customer_health_score": m.get("customer_health_score"),
+                "total_revenue":         m.get("total_revenue"),
+                "total_orders":          m.get("total_orders"),
+                "total_customers":       m.get("total_customers"),
+                "high_risk_customers":   m.get("high_risk_customers"),
+                "currency":              m.get("currency", "$"),
+                "top_revenue_driver":    m.get("top_driver") or m.get("top_revenue_driver"),
+            }
+
+            # VIP customers
+            vip = m.get("vip_customers") or m.get("top_customers") or []
+            if vip:
+                kpis["vip_customers"] = vip[:5]
+
+            # At-risk customers
+            risky = (m.get("customer_segments") or {}).get("risky") or m.get("at_risk_customers") or []
+            if risky:
+                kpis["at_risk_customers"] = risky[:5]
+
+            # Product categories
+            products = m.get("product_performance") or m.get("top_products") or m.get("product_categories") or []
+            if products:
+                kpis["product_performance"] = products[:5]
+
+            # Money leaks
+            leaks = m.get("money_leaks") or []
+            if leaks:
+                kpis["money_leaks"] = leaks[:3]
+
+            # Revenue trend
+            trend = m.get("revenue_trend") or m.get("period_comparison") or {}
+            if trend:
+                kpis["revenue_trend"] = trend
+
+            # Predictions
+            predictions = m.get("predictions") or []
+            if predictions:
+                kpis["revenue_predictions_next_7_days"] = predictions[:7]
+
+            # Growth drivers
+            drivers = m.get("growth_drivers") or m.get("feature_importance") or []
+            if drivers:
+                kpis["growth_drivers"] = drivers[:5]
+
+            # Segments
+            segments = m.get("customer_segments") or {}
+            if segments:
+                kpis["customer_segments"] = {
+                    k: len(v) if isinstance(v, list) else v
+                    for k, v in segments.items()
+                }
+
+            clean = {k: v for k, v in kpis.items() if v is not None}
+            sections.append(f"## STORE KPIs & METRICS:\n{json.dumps(clean, default=str, indent=2)}")
+
+        except Exception as e:
+            logger.warning("Metrics parse error: %s", e)
+            sections.append(f"## METRICS (raw):\n{str(metrics)[:1500]}")
+
+    # ── Schema / Data Profile ──
+    if schema_profile:
+        try:
+            safe = json.dumps(schema_profile, default=str)[:1000]
+            sections.append(f"## DATA SCHEMA:\n{safe}")
+        except Exception:
+            sections.append(f"## DATA SCHEMA:\n{str(schema_profile)[:1000]}")
+
+    # ── AI Insights ──
     if insights:
-        parts.append(f"INSIGHTS:\n{str(insights)[:500]}")
+        sections.append(f"## AI INSIGHTS:\n{str(insights)[:600]}")
 
-    if not parts:
-        parts.append("No dataset loaded.")
+    if not sections:
+        sections.append("## NOTE: No dataset loaded. Give general ecommerce advice.")
 
-    return base + "\n\n".join(parts)
-
-
-# ───────── VALIDATION ─────────
-def _valid(text: str):
-    return bool(text and len(text) > 10)
+    return base + "\n\n" + "\n\n".join(sections)
 
 
-# ───────── FALLBACK ─────────
-def _fallback(message: str):
+def _fallback(message: str) -> str:
     return (
-        "Based on your data, focus on key drivers affecting performance. "
-        "Review top features and recent trends, and test small improvements."
+        "I don't have enough data to answer that specifically. "
+        "Try uploading your store data and I'll give you precise insights based on your actual numbers."
     )
 
 
-# ───────── ASYNC CORE ─────────
-async def _chat_async(message, chat_history, schema_profile, metrics, insights):
+def _valid(text: str) -> bool:
+    return bool(text and len(text.strip()) > 15)
 
+
+async def _chat_async(
+    message: str,
+    chat_history: list,
+    schema_profile,
+    metrics: dict,
+    insights: str,
+) -> str:
     key = os.getenv("OPENAI_API_KEY", "").strip()
     if not key:
+        logger.error("OPENAI_API_KEY not set")
         return _fallback(message)
 
     try:
@@ -76,38 +155,46 @@ async def _chat_async(message, chat_history, schema_profile, metrics, insights):
 
         messages = [{"role": "system", "content": system_prompt}]
 
+        # Include last 6 messages for context
         if chat_history:
-            messages.extend(chat_history[-5:])  # 💀 safer limit
+            messages.extend(chat_history[-6:])
 
         messages.append({"role": "user", "content": message})
 
         res = await client.chat.completions.create(
             model="gpt-4o-mini",
             messages=messages,
-            temperature=0.2,
-            max_tokens=400
+            temperature=0.3,
+            max_tokens=500,
         )
 
         text = res.choices[0].message.content.strip()
-
+        logger.info("AI response generated for: %s", message[:50])
         return text if _valid(text) else _fallback(message)
 
     except Exception as e:
-        logger.error(f"Chat failed: {e}")
+        logger.error("Chat failed: %s", e)
         return _fallback(message)
 
 
-# ───────── PUBLIC SAFE FUNCTION (IMPORTANT 💀) ─────────
-def chat_with_data(message, chat_history=None, schema_profile=None, metrics=None, insights=None):
-    """
-    SAFE wrapper → works in FastAPI without async bugs
-    """
+def chat_with_data(
+    message: str,
+    chat_history: list = None,
+    schema_profile=None,
+    metrics: dict = None,
+    insights: str = None,
+) -> str:
+    """Safe wrapper — works in FastAPI without async bugs."""
     try:
         return asyncio.run(
-            _chat_async(message, chat_history, schema_profile, metrics, insights)
+            _chat_async(message, chat_history or [], schema_profile, metrics or {}, insights or "")
         )
     except RuntimeError:
-        loop = asyncio.get_event_loop()
-        return loop.run_until_complete(
-            _chat_async(message, chat_history, schema_profile, metrics, insights)
-        )
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(
+                _chat_async(message, chat_history or [], schema_profile, metrics or {}, insights or "")
+            )
+        finally:
+            loop.close()
