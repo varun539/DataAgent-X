@@ -112,14 +112,13 @@ def _find_revenue_col(df: pd.DataFrame) -> str | None:
             return col
     return None
 
-
-
-
-
-
 def _detect_currency(df: pd.DataFrame) -> str:
     cols = " ".join(df.columns).lower()
-    vals = " ".join([str(v) for v in df.select_dtypes(include="object").values.flatten()[:50]]).lower()
+    # Check ALL values not just object dtype
+    all_vals = []
+    for col in df.columns:
+        all_vals.extend([str(v) for v in df[col].dropna().head(20)])
+    vals = " ".join(all_vals).lower()
     combined = cols + " " + vals
     if any(k in combined for k in ["usd", "dollar", "$"]): return "$"
     if any(k in combined for k in ["eur", "euro", "€"]):   return "€"
@@ -127,7 +126,7 @@ def _detect_currency(df: pd.DataFrame) -> str:
     if any(k in combined for k in ["inr", "rupee", "₹"]):  return "₹"
     if any(k in combined for k in ["aud"]):                 return "A$"
     if any(k in combined for k in ["cad"]):                 return "C$"
-    return ""  # no symbol if unknown
+    return "$"  # default to $ instead of empty
 
 
 def _compute_repeat_rate(df: pd.DataFrame) -> float:
@@ -341,6 +340,7 @@ async def analyze_dataframe(
         churn_alerts:        list[dict] = []
         customer_segments:   dict       = {"risky": [], "loyal": []}
         customer_df: pd.DataFrame | None = None
+        product_breakdown:   list[dict] = []
 
         if has_customer and has_date:
             try:
@@ -361,6 +361,26 @@ async def analyze_dataframe(
                             "orders":      int(row["orders"]),
                             "vip_score":   float(row.get("vip_score", 0)),
                         })
+                        # Product category breakdown
+         product_breakdown: list[dict] = []
+                if "product_category" in orig_df.columns and rev_col:
+                    try:
+                        cat_rev = (
+                            orig_df.groupby("product_category")[rev_col]
+                            .agg(["sum", "count", "mean"])
+                            .reset_index()
+                            .rename(columns={"sum": "total_revenue", "count": "orders", "mean": "avg_order"})
+                            .sort_values("total_revenue", ascending=False)
+                        )
+                        for _, row in cat_rev.iterrows():
+                            product_breakdown.append({
+                                "category":      str(row["product_category"]),
+                                "total_revenue": round(float(row["total_revenue"]), 2),
+                                "orders":        int(row["orders"]),
+                                "avg_order":     round(float(row["avg_order"]), 2),
+                            })
+                    except Exception as e:
+                        logger.warning("Product breakdown failed: %s", e)
 
                 # Churn model
                 customer_df = build_customer_features(orig_df)
@@ -639,6 +659,7 @@ async def analyze_dataframe(
                 "sales_actions":       recs[:3],
                 "pricing_impact":      pricing_impact,
                 "category_impact":     category_impact,
+                "product_breakdown": product_breakdown,
                 "action_panel":        action_panel,
                 "rows":                len(orig_df),
                 "features":            X.shape[1],
