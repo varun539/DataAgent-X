@@ -35,14 +35,57 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
   const lastUserMsg = useRef<string>("");
 
   const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-  const prompts = [
-    "Why is churn increasing?",
-    "What revenue risks matter most?",
-    "How can I improve repeat customers?",
-    "Which customers are most valuable?",
-    "What should I fix first?",
-  ];
+  
+  const conversationSets = [
+  {
+    label: "🛍️ Product",
+    questions: [
+      "Which product category drives most revenue?",
+      "Why is that category performing better?",
+      "How do I boost weaker categories?",
+    ],
+  },
+  {
+    label: "🚨 Churn",
+    questions: [
+      "Which customers are at risk of churning?",
+      "What's the best way to reach out to them?",
+      "What offer should I give them specifically?",
+    ],
+  },
+  {
+    label: "💰 Revenue",
+    questions: [
+      "What will my revenue look like next month?",
+      "What's pulling my revenue down?",
+      "Give me 3 actions to improve revenue this week",
+    ],
+  },
+  {
+    label: "📈 Growth",
+    questions: [
+      "What's my biggest growth opportunity right now?",
+      "How do I execute on that opportunity?",
+      "What's my biggest risk if I don't act?",
+    ],
+  },
+  {
+    label: "👥 Customers",
+    questions: [
+      "Which customers are most valuable?",
+      "How do I turn one-time buyers into repeat customers?",
+      "What would happen if I lost my top 5 customers?",
+    ],
+  },
+  {
+    label: "🎯 Strategy",
+    questions: [
+      "What should I fix first in my store?",
+      "Where am I losing the most money?",
+      "How do I increase average order value?",
+    ],
+  },
+];
 
   useEffect(() => {
     if (isFirstRef.current) {
@@ -79,18 +122,34 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
           message: finalMessage,
           history: updatedMessages,
           context: {
-            metrics:      report?.metrics || {},
-            insights:     report?.ai_summary || "",
-            schema_profile: {
-              monthly_revenue_forecast: report?.monthly_revenue_forecast,
-              predicted_churn_risk:     report?.predicted_churn_risk,
-              repeat_customer_rate:     report?.repeat_customer_rate,
-              customer_health_score:    report?.customer_health_score,
-              money_leaks:              report?.money_leaks,
-              customer_segments:        report?.customer_segments,
-            },
-          },
+        metrics: {
+          monthly_revenue_forecast:  report?.monthly_revenue_forecast,
+          average_order_value:       report?.average_order_value,
+          predicted_churn_risk:      report?.predicted_churn_risk,
+          repeat_customer_rate:      report?.repeat_customer_rate,
+          customer_health_score:     report?.customer_health_score,
+          total_revenue:             report?.total_revenue,
+          total_orders:              report?.total_orders,
+          total_customers:           report?.total_customers,
+          high_risk_customers:       report?.high_risk_customers,
+          currency:                  report?.currency,
+          growth_drivers:            report?.growth_drivers || report?.feature_importance || [],
+          product_performance:       report?.product_performance || report?.top_products || [],
+          top_driver:                report?.top_driver,
+          vip_customers:             report?.vip_customers || [],
+          customer_segments:         report?.customer_segments || {},
+          at_risk_customers:         report?.at_risk_customers || [],
+          money_leaks:               report?.money_leaks || [],
+          predictions:               report?.predictions || [],
+          revenue_trend:             report?.period_comparison || {},
+          ...report?.metrics,
+        },
+        insights:       report?.ai_summary || report?.insights || "",
+        schema_profile: report?.schema_profile || [],
+      },
+        },
         }),
+      
       });
 
       if (!res.ok) throw new Error("Chat request failed");
@@ -175,19 +234,29 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
           </div>
         </div>
       </div>
-
-      {/* SUGGESTED PROMPTS */}
       <div className="p-4 border-b border-white/[0.06]">
-        <div className="flex flex-wrap gap-2">
-          {prompts.map((p, i) => (
-            <button key={i} onClick={() => sendMessage(p)}
-              className="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 transition-all text-xs text-slate-300 flex items-center gap-2">
-              <Wand2 size={12} /> {p}
-            </button>
+        <div className="flex flex-col gap-3 max-h-48 overflow-y-auto">
+          {conversationSets.map((set, si) => (
+            <div key={si} className="flex items-start gap-3">
+              <span className="text-xs font-bold text-slate-500 pt-2 w-20 shrink-0">
+                {set.label}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {set.questions.map((q, qi) => (
+                  <button
+                    key={qi}
+                    onClick={() => sendMessage(q)}
+                    className="px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 transition-all text-xs text-slate-300 hover:text-white flex items-center gap-1.5"
+                  >
+                    <Wand2 size={10} />
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       </div>
-
       {/* CHAT */}
       <div className="h-[420px] overflow-y-auto p-6 space-y-4">
         <AnimatePresence>
