@@ -133,7 +133,12 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
               high_risk_customers:      report?.high_risk_customers,
               currency:                 report?.revenue?.currency || "$",
               growth_drivers:           report?.feature_importance || [],
-              product_performance:      report?.category_impact || [],
+              product_performance: report?.product_breakdown || report?.revenue?.product_breakdown || [],
+              product_breakdown:   report?.product_breakdown || report?.revenue?.product_breakdown || [],
+              top_category:        report?.product_breakdown?.[0]?.category || "",
+              category_revenue:    (report?.product_breakdown || []).map((p: any) => 
+                `${p.category}: $${p.total_revenue?.toLocaleString()} (${p.orders} orders)`
+              ),
               pricing_impact:           report?.pricing_impact || [],
               category_impact:          report?.category_impact || [],
               top_driver:               report?.overview?.kpis?.top_driver,
