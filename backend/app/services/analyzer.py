@@ -536,7 +536,7 @@ async def analyze_dataframe(
             "customer_health_score":   health_score,
             "top_drivers":             [f"{n} ({v*100:.1f}%)" for n,v in _feature_pairs(feature_imp)[:5]],
             "money_leaks":             [lk["message"] for lk in money_leaks],
-            "vip_customers":           [f"{c['id']} | ₹{round(c['total_spend'])}" for c in customer_segments["loyal"][:5]],
+            "vip_customers":           [f"{c['id']} | ${round(c['total_spend'])}" for c in customer_segments["loyal"][:5]],
             "risky_customers":         [f"{c['id']} ({round(c['score']*100)}% risk)" for c in customer_segments["risky"][:5]],
             "product_breakdown": product_breakdown,
             "top_category": product_breakdown[0]["category"] if product_breakdown else "Unknown",
