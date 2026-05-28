@@ -20,7 +20,7 @@ import DownloadReport from "@/components/DownloadReport";
 import {
   AlertTriangle, ChevronRight, Download, Loader2,
   Play, RefreshCw, Store, TrendingUp, UploadCloud,
-  Zap, Users, Shield, Activity, LogOut,
+  Zap, Users, Shield, Activity, LogOut, Lock,
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
@@ -387,8 +387,8 @@ export default function Dashboard() {
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
-  const currency = (selectedReport as any)?.currency || ""
-
+  const [planFeatures, setPlanFeatures] = useState<Record<string, boolean>>({});
+  const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   
   
@@ -425,32 +425,24 @@ export default function Dashboard() {
       setReports(reportList);
 
 
+      // ✅ Replace with:
       try {
         const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
         if (usageRes.ok) {
-        const u = await usageRes.json();
-         setUserPlan(u.plan);
-       }
-       } catch {}
+          const u = await usageRes.json();
+          setUserPlan(u.plan);
+          setPlanFeatures(u.plan_features || {});
+        }
+      } catch {}
+
+      
 
       if (storeRes.ok) {
         const s = await storeRes.json();
         setStores(s.stores || []);
       }
-
-      // ← ADD THIS — auto-load latest report
-      if (reportList.length > 0) {
-        const latest = await _fetchReport(reportList[0].id);
-        setSelectedReport(latest);
-        if (reportList.length > 1) {
-          const prev = await _fetchReport(reportList[1].id);
-          setComparisonReport(prev);
-        }
-      }
-
-
       
-
+        
     } catch (err) {
       console.error("Dashboard load failed:", err);
     } finally {
@@ -463,6 +455,8 @@ export default function Dashboard() {
       const currentIndex = reports.findIndex(r => r.id === reportId);
       const current = await _fetchReport(reportId);
       setSelectedReport(current);
+      if (current?.plan) setUserPlan(current.plan);
+      if (current?.plan_features) setPlanFeatures(current.plan_features);
       const prev = reports[currentIndex + 1];
       if (prev?.id) {
         setComparisonReport(await _fetchReport(prev.id));
@@ -681,14 +675,21 @@ export default function Dashboard() {
               >
                 Connect
               </button>
+            
               <button
-                onClick={handleSync}
+                onClick={userPlan === "pro" ? handleSync : () => setShowUpgrade(true)}
                 disabled={syncing}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black flex items-center gap-1.5 transition-colors"
+                title={userPlan !== "pro" ? "Shopify sync requires Pro plan" : ""}
+                className={`px-3 py-1.5 rounded-lg text-white text-[11px] font-black flex items-center gap-1.5 transition-colors
+                  ${userPlan === "pro"
+                    ? "bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                    : "bg-slate-700 hover:bg-indigo-600 cursor-pointer"
+                  }`}
               >
+                {userPlan !== "pro" && <Lock size={10} />}
                 <RefreshCw size={11} className={syncing ? "animate-spin" : ""} />
-                {syncing ? "Syncing" : "Sync"}
-              </button>
+                {syncing ? "Syncing" : userPlan === "pro" ? "Sync" : "Sync ↑"}
+              </button>       
             </div>
         
             {/* New Analysis */}
@@ -925,23 +926,33 @@ export default function Dashboard() {
 
               {/* 5. Customer Intelligence */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <CustomerRisk customers={selectedReport.customer_segments?.risky || []} />
-                <VipCustomers customers={selectedReport.customer_segments?.loyal || []} />
+                <CustomerRisk customers={selectedReport.customer_segments?.risky || []} />  
+                <VipCustomers
+                  customers={selectedReport.customer_segments?.loyal || []}
+                  plan={userPlan}
+                  onUpgradeClick={() => setShowUpgrade(true)}
+                />
               </div>
-
-              {/* 6. Money Leaks */}
-              {(selectedReport.money_leaks?.length ?? 0) > 0 && (
-                <MoneyLeaks leaks={selectedReport.money_leaks!} />
+              {(userPlan === "free" || (selectedReport.money_leaks?.length ?? 0) > 0) && (
+                <MoneyLeaks
+                  leaks={selectedReport.money_leaks || []}
+                  plan={userPlan}
+                  onUpgradeClick={() => setShowUpgrade(true)}
+                />
               )}
-
+              
               {/* 7. Period Comparison */}
               <ComparePanel current={selectedReport} previous={comparisonReport}  currency={currency} />
               {/* 8. AI Copilot */}
-             
-              <AICopilot 
+              <AICopilot
                 report={selectedReport}
+                plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}
-            />
+                onUpgradeClick={() => setShowUpgrade(true)}
+              />
+
+
+              
             </motion.div>
           )}
         </div>
