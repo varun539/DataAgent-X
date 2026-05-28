@@ -22,7 +22,7 @@ export default function DownloadReport({
   onUpgradeClick,
 }: DownloadReportProps) {
   const [downloading, setDownloading] = useState(false);
-  const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const API_BASE   = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
   const canDownload = plan === "starter" || plan === "pro";
 
   const handleDownload = async () => {
@@ -46,7 +46,6 @@ export default function DownloadReport({
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      console.error("PDF download failed:", err);
       alert("Download failed. Please try again.");
     } finally {
       setDownloading(false);
@@ -57,7 +56,7 @@ export default function DownloadReport({
     <button
       onClick={handleDownload}
       disabled={downloading}
-      title={canDownload ? "Download PDF report" : "Upgrade to download"}
+      title={canDownload ? "Download PDF report" : "Upgrade to Starter to download PDF"}
       className={`
         flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold
         transition-all disabled:opacity-50
@@ -74,7 +73,7 @@ export default function DownloadReport({
       ) : (
         <Lock size={11} />
       )}
-      {downloading ? "Downloading..." : canDownload ? "PDF" : "PDF ↑"}
+      {downloading ? "Downloading..." : canDownload ? "PDF ↓" : "PDF ↑"}
     </button>
   );
 }
