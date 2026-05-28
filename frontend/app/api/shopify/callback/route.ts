@@ -157,19 +157,8 @@ export async function GET(request: Request) {
     cookieStore.set("shopify_oauth_state", "", { maxAge: 0, path: "/" });
     cookieStore.set("shopify_oauth_shop",  "", { maxAge: 0, path: "/" });
     cookieStore.set("shopify_user_id",     "", { maxAge: 0, path: "/" });
-
-    // Trigger auto-sync
-    try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "https://dataagentx-backend.onrender.com";
-      await fetch(`${apiUrl}/shopify/sync?shop=${encodeURIComponent(shop)}`, {
-        method: "POST",
-      });
-    } catch (syncErr) {
-      console.warn("Auto-sync trigger failed:", syncErr);
-    }
-
     return NextResponse.redirect(
-      `${origin}/dashboard?shopify_connected=true&shop=${encodeURIComponent(shop)}`
+     `${origin}/dashboard?connected=true&shop=${encodeURIComponent(shop)}`
     );
 
   } catch (err) {
