@@ -16,6 +16,7 @@ import CustomerRisk from "@/components/CustomerRisk";
 import ForecastChart from "@/components/ForecastChart";
 import KPIcard from "@/components/KPIcard";
 import DownloadReport from "@/components/DownloadReport";
+import UpgradeModal from "@/components/UpgradeModal";
 
 import {
   AlertTriangle, ChevronRight, Download, Loader2,
@@ -24,6 +25,9 @@ import {
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
+
+import UpgradeModal from "@/components/UpgradeModal";
+
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -357,7 +361,8 @@ export default function Dashboard() {
   const oauthError   = searchParams.get("error");
   const connected    = searchParams.get("connected");
   const connectedShop = searchParams.get("shop");
-
+  
+  const [userEmail, setUserEmail] = useState("");
   const [checkingSession, setCheckingSession] = useState(true);
   const [user,             setUser]            = useState<any>(null);
   const [reports,          setReports]         = useState<ReportMeta[]>([]);
@@ -592,6 +597,7 @@ export default function Dashboard() {
       if (!mounted) return;
       if (!data.session) { router.replace("/login"); return; }
       setUser(data.session.user);
+      setUserEmail(data.session.user.email || ""); // ✅ add this
 
       await loadDashboard(
         data.session.user.id
@@ -623,9 +629,14 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#070710] text-white flex font-sans">
-      
-      
-
+    {showUpgrade && (
+    <UpgradeModal
+      onClose={() => setShowUpgrade(false)}
+      userId={userId}
+      userEmail={userEmail}
+    />
+  )}
+        
       {/* Ambient glows */}
       <div className="pointer-events-none fixed inset-0 z-0">
         <div className="absolute top-0 left-1/4 w-96 h-96 bg-indigo-600/8 rounded-full blur-[120px]" />
