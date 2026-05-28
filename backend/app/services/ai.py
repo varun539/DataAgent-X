@@ -114,7 +114,7 @@ def _build_business_context(context: dict[str, Any]) -> str:
     return f"""
 STORE HEALTH
 --------------
-Revenue Forecast: ₹{revenue_forecast}
+Revenue Forecast: ${revenue_forecast}
 Repeat Customer Rate: {repeat_rate}%
 Average Order Value: ₹{aov}
 Predicted Churn Risk: {churn_risk}%
