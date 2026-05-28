@@ -3,10 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Send, Sparkles, User, Wand2, FileText, Check, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import LockedFeature from "@/components/LockedFeature";
 
 interface AICopilotProps {
   report: any;
+  plan?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
+  onUpgradeClick?: () => void;
 }
 
 interface ChatMessage {
@@ -72,7 +75,13 @@ const conversationSets = [
   },
 ];
 
-export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
+function CopilotUI({
+  report,
+  onQAUpdate,
+}: {
+  report: any;
+  onQAUpdate?: (qa: QAItem[]) => void;
+}) {
   const [message,  setMessage]  = useState("");
   const [loading,  setLoading]  = useState(false);
   const [savedQA,  setSavedQA]  = useState<QAItem[]>([]);
@@ -81,22 +90,16 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
     content: "Hi — I'm your AI business copilot. Ask me about churn, revenue trends, customer behavior, forecasts, or growth opportunities.",
   }]);
 
-  const bottomRef   = useRef<HTMLDivElement | null>(null);
-  const isFirstRef  = useRef(true);
-
-  const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const bottomRef  = useRef<HTMLDivElement | null>(null);
+  const isFirstRef = useRef(true);
+  const API_BASE   = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
   useEffect(() => {
-    if (isFirstRef.current) {
-      isFirstRef.current = false;
-      return;
-    }
+    if (isFirstRef.current) { isFirstRef.current = false; return; }
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  useEffect(() => {
-    onQAUpdate?.(savedQA);
-  }, [savedQA]);
+  useEffect(() => { onQAUpdate?.(savedQA); }, [savedQA]);
 
   const sendMessage = async (prompt?: string) => {
     const finalMessage = prompt || message;
@@ -109,17 +112,14 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
     setMessages(updatedMessages);
     setMessage("");
     setLoading(true);
-    
+
     try {
       const res = await fetch(`${API_BASE}/chat/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message: finalMessage,
-          history: updatedMessages.map(m => ({
-            role: m.role,
-            content: m.content,
-          })),
+          history: updatedMessages.map(m => ({ role: m.role, content: m.content })),
           context: {
             metrics: {
               monthly_revenue_forecast: report?.monthly_revenue_forecast,
@@ -133,37 +133,31 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
               high_risk_customers:      report?.high_risk_customers,
               currency:                 report?.revenue?.currency || "$",
               growth_drivers:           report?.feature_importance || [],
-              product_performance: report?.product_breakdown || report?.revenue?.product_breakdown || [],
-              product_breakdown:   report?.product_breakdown || report?.revenue?.product_breakdown || [],
-              top_category:        report?.product_breakdown?.[0]?.category || "",
-              category_revenue:    (report?.product_breakdown || []).map((p: any) => 
+              product_breakdown:        report?.product_breakdown || report?.revenue?.product_breakdown || [],
+              top_category:             report?.product_breakdown?.[0]?.category || "",
+              category_revenue:         (report?.product_breakdown || []).map((p: any) =>
                 `${p.category}: $${p.total_revenue?.toLocaleString()} (${p.orders} orders)`
               ),
-              pricing_impact:           report?.pricing_impact || [],
-              category_impact:          report?.category_impact || [],
-              top_driver:               report?.overview?.kpis?.top_driver,
-              vip_customers:            report?.customer_segments?.loyal || [],
-              at_risk_customers:        report?.customer_segments?.risky || [],
-              customer_segments:        report?.customer_segments || {},
-              money_leaks:              report?.money_leaks || [],
-              predictions:              report?.forecast || [],
-              revenue_trend:            report?.forecast_growth || 0,
-              churn_insights:           report?.churn_insights || [],
-              retention_actions:        report?.retention_actions || [],
-              industry:                 report?.industry || "",
-              ai_summary:               report?.ai_summary || "",
-              insights:                 report?.insights || [],
+              pricing_impact:    report?.pricing_impact || [],
+              category_impact:   report?.category_impact || [],
+              top_driver:        report?.overview?.kpis?.top_driver,
+              vip_customers:     report?.customer_segments?.loyal || [],
+              at_risk_customers: report?.customer_segments?.risky || [],
+              customer_segments: report?.customer_segments || {},
+              money_leaks:       report?.money_leaks || [],
+              predictions:       report?.forecast || [],
+              revenue_trend:     report?.forecast_growth || 0,
+              churn_insights:    report?.churn_insights || [],
+              retention_actions: report?.retention_actions || [],
+              industry:          report?.industry || "",
+              ai_summary:        report?.ai_summary || "",
+              insights:          report?.insights || [],
             },
             insights:       report?.ai_summary || "",
             schema_profile: report?.schema_profile || [],
           },
         }),
       });
-  
-  
-        
-
-      
 
       if (!res.ok) throw new Error("Chat request failed");
       const data = await res.json();
@@ -175,7 +169,6 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
         questionText: finalMessage,
       }]);
     } catch (err) {
-      console.error("AI Copilot failed:", err);
       setMessages(prev => [...prev, {
         role: "assistant",
         content: "Something went wrong while generating insights.",
@@ -189,10 +182,7 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
   const saveToReport = (index: number) => {
     const msg = messages[index];
     if (!msg || msg.role !== "assistant" || msg.savedToReport) return;
-    setSavedQA(prev => [...prev, {
-      question: msg.questionText || "Business question",
-      answer:   msg.content,
-    }]);
+    setSavedQA(prev => [...prev, { question: msg.questionText || "Business question", answer: msg.content }]);
     setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: true } : m));
   };
 
@@ -205,7 +195,6 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
 
   return (
     <div className="rounded-3xl border border-white/[0.06] bg-white/[0.03] overflow-hidden backdrop-blur-xl">
-
       {/* HEADER */}
       <div className="p-6 border-b border-white/[0.06] flex items-center justify-between gap-4 flex-wrap">
         <div className="flex items-center gap-3">
@@ -231,14 +220,12 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
         </div>
       </div>
 
-      {/* CONVERSATION SETS */}
+      {/* QUESTION SETS */}
       <div className="p-4 border-b border-white/[0.06] max-h-52 overflow-y-auto">
         <div className="flex flex-col gap-2">
           {conversationSets.map((set, si) => (
             <div key={si} className="flex items-start gap-2">
-              <span className="text-[10px] font-bold text-slate-500 pt-2 w-20 shrink-0">
-                {set.label}
-              </span>
+              <span className="text-[10px] font-bold text-slate-500 pt-2 w-20 shrink-0">{set.label}</span>
               <div className="flex flex-wrap gap-1.5">
                 {set.questions.map((q, qi) => (
                   <button
@@ -246,8 +233,7 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
                     onClick={() => sendMessage(q)}
                     className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 transition-all text-[11px] text-slate-300 hover:text-white flex items-center gap-1.5"
                   >
-                    <Wand2 size={9} />
-                    {q}
+                    <Wand2 size={9} /> {q}
                   </button>
                 ))}
               </div>
@@ -260,18 +246,13 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
       <div className="h-[420px] overflow-y-auto p-6 space-y-4">
         <AnimatePresence>
           {messages.map((msg, index) => (
-            <motion.div
-              key={index}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-            >
+            <motion.div key={index} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+              className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
               {msg.role === "assistant" && (
                 <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center shrink-0 mt-1">
                   <Bot size={18} className="text-indigo-400" />
                 </div>
               )}
-
               <div className="flex flex-col gap-2 max-w-[85%]">
                 <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words ${
                   msg.role === "user"
@@ -280,36 +261,27 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
                 }`}>
                   {msg.content}
                 </div>
-
                 {msg.role === "assistant" && index > 0 && (
                   <div className="flex items-center gap-2">
                     {!msg.savedToReport ? (
-                      <button
-                        onClick={() => saveToReport(index)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 text-slate-500 hover:text-indigo-400 transition-all text-[10px] font-bold"
-                      >
-                        <FileText size={10} />
-                        Add to PDF Report
+                      <button onClick={() => saveToReport(index)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 text-slate-500 hover:text-indigo-400 transition-all text-[10px] font-bold">
+                        <FileText size={10} /> Add to PDF Report
                       </button>
                     ) : (
                       <div className="flex items-center gap-2">
                         <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                          <Check size={10} />
-                          Added to PDF
+                          <Check size={10} /> Added to PDF
                         </div>
-                        <button
-                          onClick={() => removeFromReport(index)}
-                          className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-red-500/20 hover:text-red-400 text-slate-600 text-[10px] transition-all"
-                        >
-                          <X size={10} />
-                          Remove
+                        <button onClick={() => removeFromReport(index)}
+                          className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-red-500/20 hover:text-red-400 text-slate-600 text-[10px] transition-all">
+                          <X size={10} /> Remove
                         </button>
                       </div>
                     )}
                   </div>
                 )}
               </div>
-
               {msg.role === "user" && (
                 <div className="w-10 h-10 rounded-2xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0 mt-1">
                   <User size={18} className="text-slate-300" />
@@ -318,7 +290,6 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
             </motion.div>
           ))}
         </AnimatePresence>
-
         {loading && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3">
             <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
@@ -329,7 +300,6 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
             </div>
           </motion.div>
         )}
-
         <div ref={bottomRef} />
       </div>
 
@@ -348,15 +318,31 @@ export default function AICopilot({ report, onQAUpdate }: AICopilotProps) {
             placeholder="Ask about churn, revenue, retention, or growth..."
             className="flex-1 bg-transparent outline-none text-sm text-white placeholder:text-slate-600 px-3"
           />
-          <button
-            onClick={() => sendMessage()}
-            disabled={loading}
-            className="w-12 h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 flex items-center justify-center transition-all"
-          >
+          <button onClick={() => sendMessage()} disabled={loading}
+            className="w-12 h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 flex items-center justify-center transition-all">
             <Send size={16} />
           </button>
         </div>
       </div>
     </div>
   );
+}
+
+export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgradeClick }: AICopilotProps) {
+  const isLocked = plan === "free";
+
+  if (isLocked) {
+    return (
+      <LockedFeature
+        title="AI Business Copilot"
+        description="Ask anything about churn, revenue, customers, and growth. Get instant AI-powered answers grounded in your real store data."
+        requiredPlan="starter"
+        onUpgrade={() => onUpgradeClick?.()}
+      >
+        <CopilotUI report={report} />
+      </LockedFeature>
+    );
+  }
+
+  return <CopilotUI report={report} onQAUpdate={onQAUpdate} />;
 }
