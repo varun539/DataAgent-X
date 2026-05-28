@@ -26,7 +26,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 
-import UpgradeModal from "@/components/UpgradeModal";
+
 
 
 // ─────────────────────────────────────────────
