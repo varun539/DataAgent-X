@@ -120,8 +120,9 @@ def _decode_state(state: str) -> dict[str, Any]:
     return json.loads(raw.decode("utf-8"))
 
 
+
 def _build_auth_url(shop: str, state: str) -> str:
-    redirect_uri = f"{APP_HOST}/shopify/callback"
+    redirect_uri = f"{FRONTEND_URL}/api/shopify/callback"
     params = {
         "client_id":    SHOPIFY_API_KEY,
         "scope":        SHOPIFY_SCOPES,
