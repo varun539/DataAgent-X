@@ -116,7 +116,7 @@ STORE HEALTH
 --------------
 Revenue Forecast: ${revenue_forecast}
 Repeat Customer Rate: {repeat_rate}%
-Average Order Value: ₹{aov}
+Average Order Value: ${aov}
 Predicted Churn Risk: {churn_risk}%
 Customer Health Score: {customer_health}%
 
