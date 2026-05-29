@@ -17,14 +17,14 @@ export default function UpgradeModal({ onClose, userId, userEmail }: {
     if (!userId) { window.location.href = "/login"; return; }
     setLoading(plan);
     try {
-      const res = await fetch(`${API_URL}/billing/create-checkout`, {
-        method: "POST",
+      const res  = await fetch(`${API_URL}/billing/create-checkout`, {
+        method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId, plan, email: userEmail }),
+        body:    JSON.stringify({ user_id: userId, plan, email: userEmail }),
       });
       const data = await res.json();
       if (data.url) window.location.href = data.url;
-      else throw new Error(data.detail || "No checkout URL");
+      else throw new Error(data.detail || "No checkout URL returned");
     } catch (err) {
       alert("Checkout failed. Please try again.");
       setLoading(null);
@@ -50,6 +50,7 @@ export default function UpgradeModal({ onClose, userId, userEmail }: {
         </div>
 
         <div className="grid md:grid-cols-2 gap-5">
+
           {/* Starter */}
           <div className="p-6 rounded-2xl bg-white/[0.03] border border-white/[0.07] flex flex-col">
             <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-3">Starter</p>
@@ -105,7 +106,7 @@ export default function UpgradeModal({ onClose, userId, userEmail }: {
                 "Priority AI processing",
                 "VIP customer tracking",
                 "Money leak detection",
-                "Weekly AI email digest",
+                "AI Business Copilot",
                 "PDF & CSV export",
                 "Priority support",
               ].map(f => (
@@ -127,7 +128,7 @@ export default function UpgradeModal({ onClose, userId, userEmail }: {
         </div>
 
         <p className="text-center text-[11px] text-slate-600 mt-5">
-          Secure payment via Stripe · Cancel anytime · No hidden fees
+          Secure payment via Lemon Squeezy · Cancel anytime · No hidden fees
         </p>
       </motion.div>
     </div>
