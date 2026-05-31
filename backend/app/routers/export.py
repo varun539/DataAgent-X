@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import io
 import logging
+import re  
 from datetime import datetime
 from typing import List, Optional
 
+
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse 
 from pydantic import BaseModel
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -125,13 +127,15 @@ async def _build_pdf(report_id: str, qa_pairs: list):
             textColor=colors.HexColor("#4F46E5"),
             spaceAfter=4,
         ))
+        
         styles.add(ParagraphStyle(
-            name="QAnswer",
-            parent=styles["Normal"],
-            fontSize=9,
-            leading=14,
-            textColor=colors.HexColor("#1e293b"),
-            spaceAfter=10,
+        name="QAnswer",
+        parent=styles["Normal"],
+        fontSize=9,
+        leading=16,          # ← increased line height
+        textColor=colors.HexColor("#1e293b"),
+        spaceAfter=4,
+        leftIndent=8,        # ← slight indent for answers
         ))
 
         elements = []
@@ -309,7 +313,7 @@ async def _build_pdf(report_id: str, qa_pairs: list):
                 elements.append(Paragraph(f"• {_safe(item)}", styles["BodyText"]))
                 elements.append(Spacer(1, 5))
 
-        # ── AI COPILOT Q&A ───────────────────────
+                # ── AI COPILOT Q&A ───────────────────────
         if qa_pairs:
             _section(elements, styles, "AI Copilot Insights")
             elements.append(Paragraph(
@@ -317,16 +321,57 @@ async def _build_pdf(report_id: str, qa_pairs: list):
                 styles["SmallGrey"],
             ))
             elements.append(Spacer(1, 10))
+        
             for i, qa in enumerate(qa_pairs):
+                # Question
                 elements.append(Paragraph(
                     f"Q{i+1}: {_safe(qa.question)}",
                     styles["QQuestion"],
                 ))
-                elements.append(Paragraph(
-                    _safe(qa.answer),
-                    styles["QAnswer"],
-                ))
-
+        
+                # Answer — split into lines for readability
+                answer_text = _safe(qa.answer)
+        
+                # Split by numbered points like "1. " "2. " etc
+                lines = re.split(r'(?=\d+\.\s)', answer_text)
+        
+                for line in lines:
+                    line = line.strip()
+                    if not line:
+                        continue
+        
+                    # Check if it's a numbered point
+                    if re.match(r'^\d+\.\s', line):
+                        # Bold the number
+                        num = re.match(r'^(\d+\.)\s', line).group(1)
+                        rest = line[len(num):].strip()
+        
+                        # Check if has **bold** markdown
+                        rest = re.sub(
+                            r'\*\*(.*?)\*\*',
+                            r'<b>\1</b>',
+                            rest
+                        )
+                        elements.append(Paragraph(
+                            f"<b>{num}</b> {rest}",
+                            styles["QAnswer"],
+                        ))
+                    else:
+                        # Regular text — split by newline too
+                        sub_lines = line.split('\n')
+                        for sub in sub_lines:
+                            sub = sub.strip()
+                            if not sub:
+                                continue
+                            # Convert **bold** markdown
+                            sub = re.sub(
+                                r'\*\*(.*?)\*\*',
+                                r'<b>\1</b>',
+                                sub
+                            )
+                            elements.append(Paragraph(sub, styles["QAnswer"]))
+        
+                elements.append(Spacer(1, 12))
         # ── FOOTER ──────────────────────────────
         elements.append(Spacer(1, 24))
         elements.append(HRFlowable(width="100%", thickness=0.5,
