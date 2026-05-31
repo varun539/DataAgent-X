@@ -41,11 +41,12 @@ const conversationSets = [
       "What offer should I give them specifically?",
     ],
   },
-  {
+
+{
     label: "💰 Revenue",
     questions: [
-      "What will my revenue look like next month?",
-      "What's pulling my revenue down?",
+      "What is my revenue forecast for next week?",
+      "What is my estimated monthly revenue?",
       "Give me 3 actions to improve revenue this week",
     ],
   },
