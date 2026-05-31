@@ -139,6 +139,16 @@ function CopilotUI({
               category_revenue:         (report?.product_breakdown || []).map((p: any) =>
                 `${p.category}: $${p.total_revenue?.toLocaleString()} (${p.orders} orders)`
               ),
+              top_products:      (report?.product_breakdown || []).slice(0, 5),
+              product_revenue:   (report?.product_breakdown || []).map((p: any) =>
+                `${p.category || p.product}: $${p.total_revenue?.toLocaleString() || 0}`
+              ),
+              all_products:      (report?.schema_profile || [])
+                .filter((col: any) => col.name === 'product')
+                .map((col: any) => col.sample_values || [])
+                .flat()
+                .slice(0, 10),
+              // ← END
               pricing_impact:    report?.pricing_impact || [],
               category_impact:   report?.category_impact || [],
               top_driver:        report?.overview?.kpis?.top_driver,
