@@ -28,45 +28,38 @@ logger = logging.getLogger("dataagentx.export")
 
 # ADD this helper function at top of file
 # after imports:
-
 def _clean_answer_text(text: str) -> str:
     """
-    Clean AI answer text for PDF rendering:
-    - Remove orphan digits from decimal splits
-    - Convert markdown bold to PDF bold
-    - Clean up spacing
+    Nuclear clean for AI answer text in PDF.
+    Fixes digit splitting caused by GPT line breaks.
     """
-    import re
-    
-    # Fix decimal numbers split across lines
-    # e.g. "0.\n9\n9\n9\n7" → "0.9997"
-    text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
-    
-    # Fix numbers split with newlines between digits
-    # e.g. "782.\n5\n0" → "782.50"  
-    text = re.sub(r'(\d)\n(\d)\n(\d)\n(\d)', r'\1\2\3\4', text)
-    text = re.sub(r'(\d)\n(\d)\n(\d)', r'\1\2\3', text)
-    text = re.sub(r'(\d)\n(\d)', r'\1\2', text)
-    
-    # Convert **bold** markdown to PDF bold tags
+    # Step 1: Loop until no more digit-newline-digit patterns
+    # This handles "7,\n4\n2\n3" → "7,423" in multiple passes
+    prev = None
+    while prev != text:
+        prev = text
+        text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
+
+    # Step 2: Fix decimal splits "782.\n50" → "782.50"
+    prev = None
+    while prev != text:
+        prev = text
+        text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
+
+    # Step 3: Fix dollar amounts after comma "$7,\n423" → "$7,423"
+    prev = None
+    while prev != text:
+        prev = text
+        text = re.sub(r'(\$[\d,]+),\s*\n\s*(\d)', r'\1,\2', text)
+
+    # Step 4: Convert **bold** markdown to ReportLab bold tags
     text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
-    
-    # Clean up multiple spaces
+
+    # Step 5: Clean up extra whitespace
     text = re.sub(r'  +', ' ', text)
-    
+    text = re.sub(r'\n{3,}', '\n\n', text)
+
     return text.strip()
-
-# ─────────────────────────────────────────────
-# MODELS
-# ─────────────────────────────────────────────
-
-class QAItem(BaseModel):
-    question: str
-    answer: str
-
-class PDFRequest(BaseModel):
-    qa_pairs: Optional[List[QAItem]] = []
-
 
 # ─────────────────────────────────────────────
 # HELPERS
