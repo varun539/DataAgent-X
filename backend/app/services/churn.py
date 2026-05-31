@@ -46,15 +46,32 @@ def build_customer_features(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
 
-    # Revenue column — flexible fallback
+    # Revenue column — flexible fallbac
     revenue_col = None
-    for col in ("revenue", "sales", "total_amount", "gmv"):
+    for col in (
+        "revenue", "sales", "total_amount", "gmv",
+        "total", "Total", "subtotal", "Subtotal",
+        "price", "Price", "amount", "Amount",
+        "lineitem_price", "Lineitem price",
+        "order_total", "gross_revenue",
+    ):
         if col in df.columns:
             revenue_col = col
             break
+    
+    # Case-insensitive fallback
+    if revenue_col is None:
+        col_lower = {c.lower(): c for c in df.columns}
+        for candidate in ("revenue", "total", "sales", "amount", "price"):
+            if candidate in col_lower:
+                revenue_col = col_lower[candidate]
+                break
+    
     if revenue_col is None:
         df["_revenue"] = 1.0
         revenue_col = "_revenue"
+  
+    
 
     now = pd.Timestamp.now(tz=None)
 
