@@ -130,14 +130,17 @@ def _find_revenue_col(df: pd.DataFrame) -> str | None:
 
 
 
-
-
 def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Rename Shopify export columns to standard names.
-    Handles all common Shopify CSV export formats.
-    """
     MAPPINGS = {
+        # ADD THIS AS FIRST MAPPING:
+        "revenue": [
+            "Total", "total", "Subtotal", "subtotal",
+            "Price", "price", "Amount", "amount",
+            "Lineitem price", "lineitem_price",
+            "order_total", "gross_revenue", "net_revenue",
+            "payment_amount", "transaction_amount",
+            "sale_amount", "sales", "total_amount", "gmv",
+        ],
         "customer_id": [
             "Customer ID", "customer_id", "Email",
             "email", "client_id", "user_id",
@@ -183,7 +186,7 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
 
     for standard, variations in MAPPINGS.items():
         if standard in df.columns:
-            continue  # already correct name
+            continue
 
         for variation in variations:
             if variation in df.columns and variation not in already_used:
@@ -191,7 +194,6 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
                 already_used.add(variation)
                 break
 
-        # Case-insensitive fallback
         if standard not in rename_map.values():
             col_lower = {c.lower(): c for c in df.columns}
             for variation in variations:
@@ -206,8 +208,6 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
         logger.info("Normalized columns: %s", rename_map)
 
     return df
-  
-  
 
 def _detect_currency(df: pd.DataFrame) -> str:
     cols = " ".join(df.columns).lower()
