@@ -831,14 +831,22 @@ export default function Dashboard() {
               {/* 2. KPI Row */}
               <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
                 <KpiCard
-                  label="Revenue Forecast"
-                  value={selectedReport.monthly_revenue_forecast || 0}
+                  label="7-Day Forecast"
+                  value={
+                    selectedReport.forecast
+                      ? selectedReport.forecast
+                          .reduce((a: number, b: number) => a + b, 0)
+                          .toFixed(2)
+                      : selectedReport.monthly_revenue_forecast || 0
+                  }
                   prefix={currency}
+                  sublabel={`~${currency}${(
+                    (selectedReport.monthly_revenue_forecast || 0)
+                  ).toLocaleString()} monthly run rate`}
                   icon={TrendingUp}
                   accentColor="text-emerald-400"
-                  sublabel={forecastConf === "high" ? "High confidence" : forecastConf === "medium" ? "Moderate confidence" : "Lower confidence"}
-                  trend={forecastGrowth > 0 ? "up" : forecastGrowth < 0 ? "down" : "neutral"}
-                />
+                  trend={forecastGrowth > 0 ? "up" : "neutral"}
+                /> 
                 <KpiCard
                   label="Avg Order Value"
                   value={selectedReport.average_order_value || 0}
@@ -961,9 +969,6 @@ export default function Dashboard() {
                 onQAUpdate={(qa) => setSavedQA(qa)}
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
-
-
-              
             </motion.div>
           )}
         </div>
