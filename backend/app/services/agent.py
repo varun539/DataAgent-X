@@ -64,7 +64,6 @@ ALWAYS state the timeframe clearly in your answer.
         try:
             # Extract all useful fields
             m = metrics if isinstance(metrics, dict) else {}
-
             kpis = {
                 "revenue_forecast":      m.get("monthly_revenue_forecast") or m.get("revenue_forecast"),
                 "average_order_value":   m.get("average_order_value") or m.get("aov"),
@@ -77,7 +76,21 @@ ALWAYS state the timeframe clearly in your answer.
                 "high_risk_customers":   m.get("high_risk_customers"),
                 "currency":              m.get("currency", "$"),
                 "top_revenue_driver":    m.get("top_driver") or m.get("top_revenue_driver"),
+            
+                # ← Product data for AI copilot answers
+                "product_breakdown":   m.get("product_breakdown") or [],
+                "top_products":        (m.get("product_breakdown") or [])[:5],
+                "product_categories":  [
+                    p.get("category") or p.get("product", "")
+                    for p in (m.get("product_breakdown") or [])[:5]
+                ],
+                "product_revenue": [
+                    f"{p.get('category','Unknown')}: ${p.get('total_revenue',0):,.0f}"
+                    for p in (m.get("product_breakdown") or [])[:5]
+                ],
             }
+
+            
 
             # VIP customers
             vip = m.get("vip_customers") or m.get("top_customers") or []
