@@ -25,6 +25,37 @@ router = APIRouter()
 logger = logging.getLogger("dataagentx.export")
 
 
+
+# ADD this helper function at top of file
+# after imports:
+
+def _clean_answer_text(text: str) -> str:
+    """
+    Clean AI answer text for PDF rendering:
+    - Remove orphan digits from decimal splits
+    - Convert markdown bold to PDF bold
+    - Clean up spacing
+    """
+    import re
+    
+    # Fix decimal numbers split across lines
+    # e.g. "0.\n9\n9\n9\n7" → "0.9997"
+    text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
+    
+    # Fix numbers split with newlines between digits
+    # e.g. "782.\n5\n0" → "782.50"  
+    text = re.sub(r'(\d)\n(\d)\n(\d)\n(\d)', r'\1\2\3\4', text)
+    text = re.sub(r'(\d)\n(\d)\n(\d)', r'\1\2\3', text)
+    text = re.sub(r'(\d)\n(\d)', r'\1\2', text)
+    
+    # Convert **bold** markdown to PDF bold tags
+    text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
+    
+    # Clean up multiple spaces
+    text = re.sub(r'  +', ' ', text)
+    
+    return text.strip()
+
 # ─────────────────────────────────────────────
 # MODELS
 # ─────────────────────────────────────────────
@@ -132,10 +163,11 @@ async def _build_pdf(report_id: str, qa_pairs: list):
         name="QAnswer",
         parent=styles["Normal"],
         fontSize=9,
-        leading=16,          # ← increased line height
+        leading=18,          # ← increased line height
         textColor=colors.HexColor("#1e293b"),
         spaceAfter=4,
-        leftIndent=8,        # ← slight indent for answers
+        leftIndent=8,   
+        wordWrap='LTR', # ← slight indent for answers
         ))
 
         elements = []
@@ -323,6 +355,7 @@ async def _build_pdf(report_id: str, qa_pairs: list):
             elements.append(Spacer(1, 10))
         
             for i, qa in enumerate(qa_pairs):
+                
                 # Question
                 elements.append(Paragraph(
                     f"Q{i+1}: {_safe(qa.question)}",
@@ -330,8 +363,7 @@ async def _build_pdf(report_id: str, qa_pairs: list):
                 ))
         
                 # Answer — split into lines for readability
-                answer_text = _safe(qa.answer)
-        
+                answer_text = _clean_answer_text(_safe(qa.answer))
                 # Split by numbered points like "1. " "2. " etc
                 lines = re.split(r'(?=\d+\.\s)', answer_text)
         
