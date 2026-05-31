@@ -104,13 +104,110 @@ def _top_driver(fi: list) -> str | None:
         if isinstance(first, (list, tuple)) and first: return str(first[0])
     return None
 
-
 def _find_revenue_col(df: pd.DataFrame) -> str | None:
     """Return the best revenue column name or None."""
-    for col in ("revenue", "sales", "total_amount", "gmv", "order_total"):
+    # Exact match first
+    for col in (
+        "revenue", "sales", "total_amount", "gmv", "order_total",
+        "Total", "total", "Subtotal", "subtotal", "price", "Price",
+        "amount", "Amount", "Lineitem price", "lineitem_price",
+        "order_value", "gross_revenue", "net_revenue",
+        "payment_amount", "transaction_amount", "sale_amount",
+    ):
         if col in df.columns:
             return col
+
+    # Case-insensitive fallback
+    col_lower = {c.lower(): c for c in df.columns}
+    for candidate in (
+        "revenue", "total", "sales", "amount",
+        "price", "subtotal", "payment", "gmv",
+    ):
+        if candidate in col_lower:
+            return col_lower[candidate]
+
     return None
+
+
+
+
+
+def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Rename Shopify export columns to standard names.
+    Handles all common Shopify CSV export formats.
+    """
+    MAPPINGS = {
+        "customer_id": [
+            "Customer ID", "customer_id", "Email",
+            "email", "client_id", "user_id",
+            "customer_email", "buyer_id",
+        ],
+        "order_date": [
+            "Created at", "created_at", "order_date",
+            "date", "Date", "purchase_date",
+            "paid_at", "Paid at", "transaction_date",
+            "order_created", "OrderDate",
+        ],
+        "customer_name": [
+            "Billing Name", "billing_name",
+            "customer_name", "name", "Name",
+            "full_name", "Customer Name",
+        ],
+        "order_id": [
+            "Name", "order_id", "order_number",
+            "Order ID", "Order Number", "id",
+            "transaction_id", "OrderID",
+        ],
+        "product": [
+            "Lineitem name", "lineitem_name",
+            "product", "Product", "item",
+            "product_name", "Product Title",
+            "title", "sku", "item_name",
+            "Variant Title",
+        ],
+        "quantity": [
+            "Lineitem quantity", "lineitem_quantity",
+            "quantity", "Quantity", "qty",
+            "units", "Units",
+        ],
+        "status": [
+            "Financial Status", "financial_status",
+            "status", "Status", "order_status",
+            "fulfillment_status", "Fulfillment Status",
+        ],
+    }
+
+    rename_map = {}
+    already_used = set()
+
+    for standard, variations in MAPPINGS.items():
+        if standard in df.columns:
+            continue  # already correct name
+
+        for variation in variations:
+            if variation in df.columns and variation not in already_used:
+                rename_map[variation] = standard
+                already_used.add(variation)
+                break
+
+        # Case-insensitive fallback
+        if standard not in rename_map.values():
+            col_lower = {c.lower(): c for c in df.columns}
+            for variation in variations:
+                vl = variation.lower()
+                if vl in col_lower and col_lower[vl] not in already_used:
+                    rename_map[col_lower[vl]] = standard
+                    already_used.add(col_lower[vl])
+                    break
+
+    if rename_map:
+        df = df.rename(columns=rename_map)
+        logger.info("Normalized columns: %s", rename_map)
+
+    return df
+  
+  
 
 def _detect_currency(df: pd.DataFrame) -> str:
     cols = " ".join(df.columns).lower()
@@ -242,6 +339,7 @@ async def analyze_dataframe(
     job_id    = metadata.get("job_id")
 
     # ── Snapshot original before ANY mutation ──
+    df_raw  = _normalize_columns(df_raw)
     orig_df = df_raw.copy()
 
     try:
