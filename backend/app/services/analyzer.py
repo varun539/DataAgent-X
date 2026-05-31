@@ -432,25 +432,33 @@ async def analyze_dataframe(
             rev_series = orig_df[rev_col].dropna()
             rev_series = rev_series[rev_series > 0]
             avg_order_value = round(float(rev_series.mean()), 2) if len(rev_series) > 0 else 0.0
-
-        # ── 10. Customer intelligence ─────────────
+     # ── 10. Customer intelligence ─────────────
         high_risk_customers: list[dict] = []
         churn_alerts:        list[dict] = []
         customer_segments:   dict       = {"risky": [], "loyal": []}
         customer_df: pd.DataFrame | None = None
-        product_breakdown:   list[dict] = []
-# ── Product category breakdown (independent of customer data) ──
+
+        # ── Product category breakdown ──
         product_breakdown: list[dict] = []
-        if "product_category" in orig_df.columns and rev_col:
+        product_col = next((
+            c for c in [
+                "product_category", "product",
+                "product_name", "item", "Product"
+            ]
+            if c in orig_df.columns
+        ), None)
+
+        if product_col and rev_col:
             try:
                 cat_rev = (
-                    orig_df.groupby("product_category")[rev_col]
+                    orig_df.groupby(product_col)[rev_col]
                     .agg(["sum", "count", "mean"])
                     .reset_index()
                     .rename(columns={
-                        "sum":   "total_revenue",
-                        "count": "orders",
-                        "mean":  "avg_order",
+                        product_col: "product_category",
+                        "sum":       "total_revenue",
+                        "count":     "orders",
+                        "mean":      "avg_order",
                     })
                     .sort_values("total_revenue", ascending=False)
                 )
@@ -461,7 +469,10 @@ async def analyze_dataframe(
                         "orders":        int(row["orders"]),
                         "avg_order":     round(float(row["avg_order"]), 2),
                     })
-                logger.info("[%s] Product breakdown: %d categories", report_id, len(product_breakdown))
+                logger.info(
+                    "[%s] Product breakdown: %d categories",
+                    report_id, len(product_breakdown)
+                )
             except Exception as e:
                 logger.warning("Product breakdown failed: %s", e)
 
@@ -471,9 +482,14 @@ async def analyze_dataframe(
                 if rev_col and rev_col in orig_df.columns:
                     vips = (
                         orig_df.groupby("customer_id")
-                        .agg(total_spend=(rev_col, "sum"), orders=("customer_id", "count"))
+                        .agg(
+                            total_spend=(rev_col, "sum"),
+                            orders=("customer_id", "count")
+                        )
                         .reset_index()
-                        .assign(vip_score=lambda x: x["total_spend"] * 0.7 + x["orders"] * 0.3)
+                        .assign(
+                            vip_score=lambda x: x["total_spend"] * 0.7 + x["orders"] * 0.3
+                        )
                         .sort_values("vip_score", ascending=False)
                         .head(5)
                     )
@@ -483,10 +499,8 @@ async def analyze_dataframe(
                             "total_spend": float(row["total_spend"]),
                             "orders":      int(row["orders"]),
                             "vip_score":   float(row.get("vip_score", 0)),
-                        })
-                  
-
-                # Churn model
+                        }) 
+               # Churn model
                 customer_df = build_customer_features(orig_df)
                 if customer_df.empty:
                     raise ValueError("Empty customer features")
