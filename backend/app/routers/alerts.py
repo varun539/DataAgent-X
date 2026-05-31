@@ -10,7 +10,12 @@ import os
 from fastapi import APIRouter, HTTPException
 
 from app.core.supabase import get_supabase_admin
-from app.services.email import send_email, build_weekly_html
+# ✅ Fix
+from app.services.email import send_email
+from app.services.email_templates import build_weekly_html
+
+
+
 
 router = APIRouter()
 logger = logging.getLogger("dataagentx.alerts")
