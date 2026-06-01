@@ -23,6 +23,9 @@ from app.core.supabase import get_supabase_admin
 
 router = APIRouter()
 logger = logging.getLogger("dataagentx.export")
+
+
+
 def _clean_answer_text(text: str) -> str:
     """
     Nuclear clean for AI answer text in PDF.
@@ -42,7 +45,7 @@ def _clean_answer_text(text: str) -> str:
     
     # First pass: collapse "digit\ndigit" patterns aggressively
     # Run many times to catch nested splits
-    for _ in range(20):
+    for _ in range(30):
         # Fix: number, newline, single digit (the core GPT split bug)
         text = re.sub(r'(\d)\n(\d)', r'\1\2', text)
         # Fix: comma+newline+digit  "$4,\n8" → "$4,8"
