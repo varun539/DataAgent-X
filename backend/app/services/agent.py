@@ -170,7 +170,6 @@ def _fallback(message: str) -> str:
 def _valid(text: str) -> bool:
     return bool(text and len(text.strip()) > 15)
 
-
 async def _chat_async(
     message: str,
     chat_history: list,
@@ -182,29 +181,30 @@ async def _chat_async(
     if not key:
         logger.error("OPENAI_API_KEY not set")
         return _fallback(message)
-
     try:
         from openai import AsyncOpenAI
         client = AsyncOpenAI(api_key=key)
-
         system_prompt = _build_system_prompt(schema_profile, metrics, insights)
-
         messages = [{"role": "system", "content": system_prompt}]
-
-        # Include last 6 messages for context
         if chat_history:
             messages.extend(chat_history[-6:])
-
         messages.append({"role": "user", "content": message})
-
         res = await client.chat.completions.create(
             model="gpt-4o-mini",
             messages=messages,
             temperature=0.3,
             max_tokens=500,
         )
-
         text = res.choices[0].message.content.strip()
+
+        # Clean split numbers from GPT response
+        import re
+        prev = None
+        while prev != text:
+            prev = text
+            text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
+        text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
+
         logger.info("AI response generated for: %s", message[:50])
         return text if _valid(text) else _fallback(message)
 
