@@ -26,40 +26,72 @@ logger = logging.getLogger("dataagentx.export")
 
 
 
-# ADD this helper function at top of file
-# after imports:
+
+
+
+
 def _clean_answer_text(text: str) -> str:
     """
     Nuclear clean for AI answer text in PDF.
     Fixes digit splitting caused by GPT line breaks.
     """
     # Step 1: Loop until no more digit-newline-digit patterns
-    # This handles "7,\n4\n2\n3" → "7,423" in multiple passes
     prev = None
     while prev != text:
         prev = text
         text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
 
-    # Step 2: Fix decimal splits "782.\n50" → "782.50"
+    # Step 2: Fix decimal splits
     prev = None
     while prev != text:
         prev = text
         text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
 
-    # Step 3: Fix dollar amounts after comma "$7,\n423" → "$7,423"
+    # Step 3: Fix dollar amounts
     prev = None
     while prev != text:
         prev = text
         text = re.sub(r'(\$[\d,]+),\s*\n\s*(\d)', r'\1,\2', text)
 
-    # Step 4: Convert **bold** markdown to ReportLab bold tags
+    # Step 4: Convert **bold**
     text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
 
-    # Step 5: Clean up extra whitespace
+    # Step 5: Clean whitespace
     text = re.sub(r'  +', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
 
     return text.strip()
+
+
+# ─────────────────────────────────────────────
+# MODELS           ← ADD THIS ENTIRE BLOCK
+# ─────────────────────────────────────────────
+
+class QAItem(BaseModel):
+    question: str
+    answer: str
+
+class PDFRequest(BaseModel):
+    qa_pairs: Optional[List[QAItem]] = []
+
+
+# ─────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────
+
+def _safe(val, fallback="N/A"):
+
+
+
+
+
+
+
+
+
+
+
+
 
 # ─────────────────────────────────────────────
 # HELPERS
