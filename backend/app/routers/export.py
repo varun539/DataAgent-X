@@ -75,23 +75,6 @@ class PDFRequest(BaseModel):
     qa_pairs: Optional[List[QAItem]] = []
 
 
-# ─────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────
-
-def _safe(val, fallback="N/A"):
-
-
-
-
-
-
-
-
-
-
-
-
 
 # ─────────────────────────────────────────────
 # HELPERS
@@ -185,14 +168,14 @@ async def _build_pdf(report_id: str, qa_pairs: list):
         ))
         
         styles.add(ParagraphStyle(
-        name="QAnswer",
-        parent=styles["Normal"],
-        fontSize=9,
-        leading=18,          # ← increased line height
-        textColor=colors.HexColor("#1e293b"),
-        spaceAfter=4,
-        leftIndent=8,   
-        wordWrap='LTR', # ← slight indent for answers
+            name="QAnswer",
+            parent=styles["Normal"],
+            fontSize=9,
+            leading=18,          # ← increased line height
+            textColor=colors.HexColor("#1e293b"),
+            spaceAfter=4,
+            leftIndent=8,   
+            wordWrap='LTR', # ← slight indent for answers
         ))
 
         elements = []
