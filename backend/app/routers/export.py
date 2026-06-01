@@ -24,45 +24,30 @@ from app.core.supabase import get_supabase_admin
 router = APIRouter()
 logger = logging.getLogger("dataagentx.export")
 
-
-
-
-
-
-
 def _clean_answer_text(text: str) -> str:
     """
     Nuclear clean for AI answer text in PDF.
-    Fixes digit splitting caused by GPT line breaks.
+    Fixes ALL digit splitting patterns from GPT.
     """
-    # Step 1: Loop until no more digit-newline-digit patterns
-    prev = None
-    while prev != text:
-        prev = text
-        text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
+    # 10 passes — catches every nested split pattern:
+    # "$3,894. 8 6" → "$3,894.86"
+    # "$4, 8 8 3"   → "$4,883"
+    # "16,814. 4 4" → "16,814.44"
+    for _ in range(10):
+        text = re.sub(r'(\d)[ \t\n]+(\d)', r'\1\2', text)
+        text = re.sub(r'(\d+)\.[ \t\n]+(\d+)', r'\1.\2', text)
+        text = re.sub(r'(\d),[ \t\n]+(\d)', r'\1,\2', text)
+        text = re.sub(r'(\$\d+)[ \t\n]+(\d)', r'\1\2', text)
 
-    # Step 2: Fix decimal splits
-    prev = None
-    while prev != text:
-        prev = text
-        text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
-
-    # Step 3: Fix dollar amounts
-    prev = None
-    while prev != text:
-        prev = text
-        text = re.sub(r'(\$[\d,]+),\s*\n\s*(\d)', r'\1,\2', text)
-
-    # Step 4: Convert **bold**
+    # Convert **bold** markdown to PDF bold tags
     text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
 
-    # Step 5: Clean whitespace
+    # Clean extra whitespace
     text = re.sub(r'  +', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
 
     return text.strip()
-
-
+    
 # ─────────────────────────────────────────────
 # MODELS           ← ADD THIS ENTIRE BLOCK
 # ─────────────────────────────────────────────
