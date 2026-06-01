@@ -23,28 +23,61 @@ from app.core.supabase import get_supabase_admin
 
 router = APIRouter()
 logger = logging.getLogger("dataagentx.export")
-
 def _clean_answer_text(text: str) -> str:
     """
     Nuclear clean for AI answer text in PDF.
-    Fixes ALL digit splitting patterns from GPT.
+    Fixes ALL digit splitting patterns from GPT responses.
+    
+    Examples fixed:
+    "$4,\n8\n8\n3"     → "$4,883"
+    "$16,\n8\n1\n4"    → "$16,814"
+    "$3,894.\n8\n6"    → "$3,894.86"
+    "76.\n7"           → "76.7"
     """
-    # 10 passes — catches every nested split pattern:
-    # "$3,894. 8 6" → "$3,894.86"
-    # "$4, 8 8 3"   → "$4,883"
-    # "16,814. 4 4" → "16,814.44"
-    for _ in range(10):
-        text = re.sub(r'(\d)[ \t\n]+(\d)', r'\1\2', text)
-        text = re.sub(r'(\d+)\.[ \t\n]+(\d+)', r'\1.\2', text)
-        text = re.sub(r'(\d),[ \t\n]+(\d)', r'\1,\2', text)
-        text = re.sub(r'(\$\d+)[ \t\n]+(\d)', r'\1\2', text)
+    import re
 
-    # Convert **bold** markdown to PDF bold tags
+    # Step 1 — join lines that are just single digits
+    # This catches the core problem: GPT puts each digit on its own line
+    # Pattern: a line ending with digit/comma, followed by line(s) of single digits
+    
+    # First pass: collapse "digit\ndigit" patterns aggressively
+    # Run many times to catch nested splits
+    for _ in range(20):
+        # Fix: number, newline, single digit (the core GPT split bug)
+        text = re.sub(r'(\d)\n(\d)', r'\1\2', text)
+        # Fix: comma+newline+digit  "$4,\n8" → "$4,8"
+        text = re.sub(r'(\d,)\n(\d)', r'\1\2', text)
+        # Fix: dollar+digits+newline+digit  "$4\n8" → "$48"  
+        text = re.sub(r'(\$\d+)\n(\d)', r'\1\2', text)
+        # Fix: decimal point split "76.\n7" → "76.7"
+        text = re.sub(r'(\d\.)\n(\d)', r'\1\2', text)
+        # Fix: space between digits inside number "$4, 8 8 3" → "$4,883"
+        text = re.sub(r'(\d,) (\d) (\d) (\d)', r'\1\2\3\4', text)
+        text = re.sub(r'(\d,) (\d) (\d)', r'\1\2\3', text)
+        text = re.sub(r'(\d\.) (\d) (\d)', r'\1\2\3', text)
+
+    # Step 2 — fix remaining space-separated digit fragments
+    # "$16, 8 1 4" → "$16,814"
+    text = re.sub(r'(\$[\d,]+),\s+(\d+)\s+(\d+)\s+(\d+)', 
+                  lambda m: m.group(1) + ',' + m.group(2) + m.group(3) + m.group(4), 
+                  text)
+    text = re.sub(r'(\$[\d,]+),\s+(\d+)\s+(\d+)', 
+                  lambda m: m.group(1) + ',' + m.group(2) + m.group(3), 
+                  text)
+
+    # Step 3 — fix decimal splits "894. 8 6" → "894.86"
+    text = re.sub(r'(\d+)\.\s+(\d)\s+(\d)', r'\1.\2\3', text)
+    text = re.sub(r'(\d+)\.\s+(\d)', r'\1.\2', text)
+
+    # Step 4 — convert **bold** markdown to PDF bold tags
     text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text)
 
-    # Clean extra whitespace
-    text = re.sub(r'  +', ' ', text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
+    # Step 5 — replace rupee with $ 
+    text = text.replace("₹", "$")
+
+    # Step 6 — clean extra whitespace but preserve paragraph breaks
+    text = re.sub(r'[ \t]+', ' ', text)       # multiple spaces → one
+    text = re.sub(r'\n{3,}', '\n\n', text)    # max 2 newlines
 
     return text.strip()
     
