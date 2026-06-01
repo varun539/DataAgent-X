@@ -33,6 +33,13 @@ YOUR JOB:
 
 TONE: Direct, confident, data-driven. No fluff.
 
+FORMATTING RULES:
+- NEVER split numbers across lines
+- Always write numbers on ONE line: $4,883 not $4,\n8\n8\n3
+- Always write decimals on ONE line: $3,894.86 not $3,894.\n8\n6
+- Keep all dollar amounts on a single line
+
+
 CRITICAL REVENUE TIMEFRAME RULES — ALWAYS FOLLOW:
 - revenue_forecast = MONTHLY RUN RATE (not next 7 days)
 - revenue_predictions_next_7_days = day-by-day next week forecast
@@ -208,16 +215,13 @@ async def _chat_async(
         # "$3,894. 8 6" → "$3,894.86"
         # "$4, 8 8 3"   → "$4,883"
         # "16,814. 4 4" → "16,814.44"
-        for _ in range(10):
-            # digit + any whitespace/newline + digit
-            text = re.sub(r'(\d)[ \t\n]+(\d)', r'\1\2', text)
-            # decimal point + spaces + digits
-            text = re.sub(r'(\d+)\.[ \t\n]+(\d+)', r'\1.\2', text)
-            # comma + spaces + digit
-            text = re.sub(r'(\d),[ \t\n]+(\d)', r'\1,\2', text)
-            # dollar sign + spaces + digit
-            text = re.sub(r'(\$\d+)[ \t\n]+(\d)', r'\1\2', text)
-        # ────────────────────────────────────────
+        for _ in range(30):
+            text = re.sub(r'(\d)\s+(\d)', r'\1\2', text)
+            text = re.sub(r'(\d+)\.\s+(\d+)', r'\1.\2', text)
+            text = re.sub(r'(\d),\s+(\d)', r'\1,\2', text)
+            text = re.sub(r'(\$\d+)\s+(\d)', r'\1\2', text)
+            text = re.sub(r'(\d+)\s*\n\s*(\d)', r'\1\2', text)
+        # ───────────────────────────────────────
 
         logger.info("AI response generated for: %s", message[:50])
         return text if _valid(text) else _fallback(message)
