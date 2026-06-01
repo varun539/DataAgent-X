@@ -181,37 +181,50 @@ async def _chat_async(
     if not key:
         logger.error("OPENAI_API_KEY not set")
         return _fallback(message)
+
     try:
         from openai import AsyncOpenAI
+        import re
+
         client = AsyncOpenAI(api_key=key)
         system_prompt = _build_system_prompt(schema_profile, metrics, insights)
+
         messages = [{"role": "system", "content": system_prompt}]
         if chat_history:
             messages.extend(chat_history[-6:])
         messages.append({"role": "user", "content": message})
+
         res = await client.chat.completions.create(
             model="gpt-4o-mini",
             messages=messages,
             temperature=0.3,
             max_tokens=500,
         )
+
         text = res.choices[0].message.content.strip()
 
-        # Clean split numbers from GPT response
-        import re
-        prev = None
-        while prev != text:
-            prev = text
-            text = re.sub(r'(\d)\s*\n\s*(\d)', r'\1\2', text)
-        text = re.sub(r'(\d+)\.\s*\n\s*(\d)', r'\1.\2', text)
+        # ── Nuclear number cleaning ──────────────
+        # Fixes ALL patterns GPT uses to split numbers:
+        # "$3,894. 8 6" → "$3,894.86"
+        # "$4, 8 8 3"   → "$4,883"
+        # "16,814. 4 4" → "16,814.44"
+        for _ in range(10):
+            # digit + any whitespace/newline + digit
+            text = re.sub(r'(\d)[ \t\n]+(\d)', r'\1\2', text)
+            # decimal point + spaces + digits
+            text = re.sub(r'(\d+)\.[ \t\n]+(\d+)', r'\1.\2', text)
+            # comma + spaces + digit
+            text = re.sub(r'(\d),[ \t\n]+(\d)', r'\1,\2', text)
+            # dollar sign + spaces + digit
+            text = re.sub(r'(\$\d+)[ \t\n]+(\d)', r'\1\2', text)
+        # ────────────────────────────────────────
 
         logger.info("AI response generated for: %s", message[:50])
         return text if _valid(text) else _fallback(message)
 
     except Exception as e:
         logger.error("Chat failed: %s", e)
-        return _fallback(message)
-
+        return _fallback(message) 
 
 def chat_with_data(
     message: str,
