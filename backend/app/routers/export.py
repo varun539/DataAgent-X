@@ -171,9 +171,9 @@ async def _build_pdf(report_id: str, qa_pairs: list):
             name="QAnswer",
             parent=styles["Normal"],
             fontSize=9,
-            leading=18,          # ← increased line height
+            leading=14,          # ← increased line height
             textColor=colors.HexColor("#1e293b"),
-            spaceAfter=4,
+            spaceAfter=3,
             leftIndent=8,   
             wordWrap='LTR', # ← slight indent for answers
         ))
