@@ -1,12 +1,18 @@
 """
 backend/app/cron/scheduler.py
 
-Weekly auto-sync + daily churn alerts for DataAgent X.
+Smart email scheduler for DataAgent X.
 
 Schedule:
   Free    → no emails, no auto-sync
-  Starter → weekly email every Monday
-  Pro     → daily churn alert + weekly email + auto Q&A
+  Starter → weekly email every Monday (based on latest CSV report)
+  Pro     → weekly email + smart churn alert + auto-sync + auto Q&A
+
+Smart churn alert logic:
+  - NOT daily spam
+  - Only fires when NEW high-risk customers detected vs last week
+  - Compares current report vs previous report
+  - If no change → no email (no spam!)
 """
 from __future__ import annotations
 
@@ -77,16 +83,44 @@ async def _generate_auto_qa(report_data: dict) -> list[dict]:
     return qa_pairs
 
 
+def _get_high_risk_ids(report_data: dict) -> set:
+    """Extract set of high-risk customer IDs from report."""
+    risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
+    return {
+        str(c.get("id") or c.get("customer_id", ""))
+        for c in risky
+        if (c.get("score") or 0) > 0.65
+    }
+
+
 async def _run_weekly_sync():
-    """Runs every Monday 2am UTC — syncs all Starter + Pro stores."""
+    """
+    Runs every Monday 2am UTC.
+    
+    Pro users:
+    → Auto-sync Shopify store
+    → Run ML analysis
+    → Auto Q&A
+    → Smart churn alert (only if NEW risks detected)
+    
+    Starter users:
+    → No sync (CSV only)
+    → Weekly email sent separately via weekly_monitor()
+    
+    All paid users:
+    → Weekly digest email via weekly_monitor()
+    """
     logger.info("=== Weekly Auto-Sync Started ===")
 
     try:
         from app.routers.shopify import _run_sync_pipeline, _create_sync_job
         from app.cron.weekly import weekly_monitor
+        from app.services.email import send_churn_alert_email
 
         supabase = get_supabase_admin()
-        result   = supabase.table("shopify_connections").select(
+
+        # ── Pro users: Auto-sync Shopify ──
+        result = supabase.table("shopify_connections").select(
             "shop, access_token, user_id, sync_enabled"
         ).eq("sync_enabled", True).execute()
 
@@ -94,7 +128,7 @@ async def _run_weekly_sync():
         synced  = 0
         skipped = 0
 
-        logger.info("Found %d stores to sync", len(stores))
+        logger.info("Found %d Shopify stores to sync", len(stores))
 
         for store in stores:
             shop         = store.get("shop")
@@ -105,7 +139,7 @@ async def _run_weekly_sync():
                 skipped += 1
                 continue
 
-            # Check plan
+            # Check plan — only Pro gets auto-sync
             try:
                 usage = supabase.table("usage").select(
                     "plan"
@@ -114,52 +148,102 @@ async def _run_weekly_sync():
             except Exception:
                 plan = "free"
 
-            if plan == "free":
-                logger.info("Skipping %s (free plan)", shop)
+            if plan != "pro":
+                logger.info("Skipping sync for %s (plan=%s)", shop, plan)
                 skipped += 1
                 continue
 
-            # Run full sync for Starter + Pro
             try:
+                # ── Get previous report's high risk IDs ──
+                prev_reports = supabase.table("reports").select(
+                    "report_data"
+                ).eq("user_id", user_id).eq(
+                    "shop", shop
+                ).order("created_at", desc=True).limit(2).execute()
+
+                prev_data     = (prev_reports.data or [{}])
+                prev_report   = prev_data[1].get("report_data", {}) if len(prev_data) > 1 else {}
+                prev_risk_ids = _get_high_risk_ids(prev_report)
+
+                # ── Run sync ──
                 job_id = _create_sync_job(
                     shop=shop, user_id=user_id, sync_type="weekly_auto"
                 )
                 _run_sync_pipeline(job_id, shop, access_token, user_id)
-                logger.info("✅ Weekly sync done: %s plan=%s", shop, plan)
+                logger.info("✅ Weekly sync done: %s", shop)
                 synced += 1
 
-                # Pro only: Auto Q&A
-                if plan == "pro":
-                    try:
-                        rep = supabase.table("reports").select(
-                            "id, report_data"
-                        ).eq("user_id", user_id).eq(
-                            "shop", shop
-                        ).order("created_at", desc=True).limit(1).execute()
+                # ── Get new report ──
+                new_rep = supabase.table("reports").select(
+                    "id, report_data"
+                ).eq("user_id", user_id).eq(
+                    "shop", shop
+                ).order("created_at", desc=True).limit(1).execute()
 
-                        reports = rep.data or []
-                        if reports:
-                            report_id   = reports[0]["id"]
-                            report_data = reports[0].get("report_data", {})
-                            qa_pairs    = await _generate_auto_qa(report_data)
-                            report_data["auto_qa"] = qa_pairs
-                            supabase.table("reports").update({
-                                "report_data": report_data
-                            }).eq("id", report_id).execute()
-                            logger.info("✅ Auto Q&A done: %d questions for %s", len(qa_pairs), shop)
+                new_reports = new_rep.data or []
+                if not new_reports:
+                    continue
+
+                report_id   = new_reports[0]["id"]
+                report_data = new_reports[0].get("report_data", {})
+
+                # ── Auto Q&A for Pro ──
+                try:
+                    qa_pairs = await _generate_auto_qa(report_data)
+                    report_data["auto_qa"] = qa_pairs
+                    supabase.table("reports").update({
+                        "report_data": report_data
+                    }).eq("id", report_id).execute()
+                    logger.info("✅ Auto Q&A done: %d questions for %s", len(qa_pairs), shop)
+                except Exception as exc:
+                    logger.error("Auto Q&A failed for %s: %s", shop, exc)
+
+                # ── Smart churn alert — only send if NEW risks ──
+                new_risk_ids = _get_high_risk_ids(report_data)
+                truly_new    = new_risk_ids - prev_risk_ids
+
+                if truly_new:
+                    try:
+                        user_resp = supabase.auth.admin.get_user_by_id(user_id)
+                        user_obj  = getattr(user_resp, "user", None)
+                        if user_obj and user_obj.email:
+                            risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
+                            new_risky = [
+                                c for c in risky
+                                if str(c.get("id") or c.get("customer_id", "")) in truly_new
+                            ]
+                            churn_risk = float(report_data.get("predicted_churn_risk", 0) or 0)
+
+                            send_churn_alert_email(
+                                to_email=user_obj.email,
+                                shop=shop,
+                                high_risk_customers=new_risky,
+                                churn_risk=churn_risk,
+                            )
+                            logger.info(
+                                "✅ Smart churn alert sent → %s (%d NEW at-risk)",
+                                user_obj.email, len(truly_new)
+                            )
                     except Exception as exc:
-                        logger.error("Auto Q&A failed for %s: %s", shop, exc)
+                        logger.error("Smart churn alert failed for %s: %s", shop, exc)
+                else:
+                    logger.info(
+                        "No new high-risk customers for %s — skipping churn alert", shop
+                    )
 
             except Exception as exc:
                 logger.error("❌ Weekly sync failed for %s: %s", shop, exc)
                 skipped += 1
 
-        logger.info("=== Weekly Sync Done: %d synced, %d skipped ===", synced, skipped)
+        logger.info(
+            "=== Weekly Sync Done: %d synced, %d skipped ===", synced, skipped
+        )
 
-        # Send weekly digest emails
+        # ── Send weekly digest to ALL paid users ──
+        # (Starter via CSV report, Pro via latest Shopify report)
         try:
             weekly_monitor()
-            logger.info("✅ Weekly digest emails sent")
+            logger.info("✅ Weekly digest emails sent to all paid users")
         except Exception as exc:
             logger.error("Weekly digest email failed: %s", exc)
 
@@ -167,87 +251,8 @@ async def _run_weekly_sync():
         logger.exception("Weekly sync job crashed: %s", exc)
 
 
-async def _run_daily_churn_alerts():
-    """
-    Runs every day 8am UTC.
-    Pro users → send churn alert email if high risk customers detected.
-    """
-    logger.info("=== Daily Churn Alert Check Started ===")
-
-    try:
-        from app.services.email import send_churn_alert_email
-
-        supabase = get_supabase_admin()
-
-        # Get all Pro users
-        result = supabase.table("usage").select(
-            "user_id, plan"
-        ).eq("plan", "pro").execute()
-
-        pro_users = result.data or []
-        logger.info("Found %d Pro users for daily churn check", len(pro_users))
-
-        for user in pro_users:
-            user_id = user.get("user_id")
-            if not user_id:
-                continue
-
-            try:
-                # Get user email
-                user_resp = supabase.auth.admin.get_user_by_id(user_id)
-                user_obj  = getattr(user_resp, "user", None)
-                if not user_obj or not user_obj.email:
-                    continue
-                email = user_obj.email
-
-                # Get latest report
-                rep = supabase.table("reports").select(
-                    "report_data, shop, created_at"
-                ).eq("user_id", user_id).order(
-                    "created_at", desc=True
-                ).limit(1).execute()
-
-                reports = rep.data or []
-                if not reports:
-                    continue
-
-                report_data = reports[0].get("report_data", {})
-                shop        = reports[0].get("shop", "your store")
-
-                # Extract churn data
-                churn_risk   = float(report_data.get("predicted_churn_risk", 0) or 0)
-                risky        = (report_data.get("customer_segments") or {}).get("risky", []) or []
-                high_risk    = [c for c in risky if (c.get("score") or 0) > 0.65]
-
-                # Only send if there are high risk customers
-                if not high_risk:
-                    logger.info("No high risk customers for %s — skipping", shop)
-                    continue
-
-                # Send churn alert email
-                send_churn_alert_email(
-                    to_email=email,
-                    shop=shop,
-                    high_risk_customers=high_risk,
-                    churn_risk=churn_risk,
-                )
-
-                logger.info(
-                    "✅ Churn alert sent → %s (%d at-risk customers)",
-                    email, len(high_risk)
-                )
-
-            except Exception as exc:
-                logger.error("Daily churn alert failed for user %s: %s", user_id, exc)
-
-        logger.info("=== Daily Churn Alert Check Done ===")
-
-    except Exception as exc:
-        logger.exception("Daily churn alert job crashed: %s", exc)
-
-
 def start_scheduler() -> AsyncIOScheduler:
-    """Start the APScheduler with weekly sync + daily churn alerts."""
+    """Start the APScheduler — weekly only, no daily spam."""
     global _scheduler
 
     if _scheduler and _scheduler.running:
@@ -256,30 +261,19 @@ def start_scheduler() -> AsyncIOScheduler:
 
     _scheduler = AsyncIOScheduler(timezone="UTC")
 
-    # Weekly sync — every Monday 2am UTC
+    # Weekly job — every Monday 2am UTC
+    # Handles: Pro sync + smart churn alert + weekly email for all paid users
     _scheduler.add_job(
         _run_weekly_sync,
         trigger=CronTrigger(day_of_week="mon", hour=2, minute=0),
         id="weekly_sync",
-        name="Weekly Auto-Sync",
-        replace_existing=True,
-        misfire_grace_time=3600,
-    )
-
-    # Daily churn alerts — every day 8am UTC (Pro users only)
-    _scheduler.add_job(
-        _run_daily_churn_alerts,
-        trigger=CronTrigger(hour=8, minute=0),
-        id="daily_churn_alerts",
-        name="Daily Churn Alerts",
+        name="Weekly Sync + Smart Alerts",
         replace_existing=True,
         misfire_grace_time=3600,
     )
 
     _scheduler.start()
-    logger.info(
-        "Scheduler started — Weekly: Mon 2am UTC | Daily alerts: 8am UTC"
-    )
+    logger.info("Scheduler started — Weekly: Mon 2am UTC")
     return _scheduler
 
 
