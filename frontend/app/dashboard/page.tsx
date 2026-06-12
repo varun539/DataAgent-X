@@ -806,7 +806,7 @@ export default function Dashboard() {
                 </div>
                 <h3 className="text-xl font-black text-white mb-2">Running AI Analysis</h3>
                 <p className="text-slate-400 text-sm">Training ML models on your data...</p>
-                <p className="text-slate-600 text-xs mt-3">This takes 20–40 seconds</p>
+                <p className="text-slate-600 text-xs mt-3">This takes Few Minutes</p>
               </div>
             </motion.div>
           )}
