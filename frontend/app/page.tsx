@@ -244,7 +244,7 @@ export default function LandingPage() {
             </div>
             <h2 className="text-4xl md:text-5xl font-black leading-tight mb-4">
               From your store data to<br />
-              <span className="text-indigo-500">clear answers in 60 seconds.</span>
+              <span className="text-indigo-500">clear answers in Few Minutes.</span>
             </h2>
             <p className="text-slate-400 text-base leading-relaxed">
               No setup. No technical knowledge needed. Just upload your Shopify data and get answers instantly.
