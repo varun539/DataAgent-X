@@ -207,13 +207,13 @@ export default function LandingPage() {
         {/* ── PAIN POINT ── */}
         <section className="mt-24 md:mt-32">
           <div className="max-w-4xl mx-auto rounded-[32px] bg-red-500/5 border border-red-500/15 p-10 md:p-14 text-center">
-            <p className="text-red-400 text-xs font-black uppercase tracking-widest mb-4">The problem every Shopify store has</p>
+            <p className="text-red-400 text-xs font-black uppercase tracking-widest mb-4">The problem every store has</p>
             <h2 className="text-3xl md:text-4xl font-black mb-6 leading-tight">
               Your store is losing customers<br />
               <span className="text-red-400">and you have no idea it's happening.</span>
             </h2>
             <p className="text-slate-400 text-base md:text-lg leading-relaxed max-w-2xl mx-auto">
-              The average Shopify store loses <strong className="text-white">$3 out of every $10</strong> in revenue
+              The average store loses <strong className="text-white">$3 out of every $10</strong> in revenue
               to customers who quietly stop buying. No complaint. No warning. They just disappear —
               and you only notice months later when revenue drops.
             </p>
@@ -244,7 +244,7 @@ export default function LandingPage() {
               <span className="text-indigo-500">clear answers in Few Minutes.</span>
             </h2>
             <p className="text-slate-400 text-base leading-relaxed">
-              No setup. No technical knowledge needed. Just upload your Shopify data and get answers instantly.
+              No setup. No technical knowledge needed. Just upload your data and get answers instantly.
             </p>
           </div>
 
@@ -254,8 +254,8 @@ export default function LandingPage() {
               {
                 step: "01", icon: "📁",
                 title: "Upload Your Store Data",
-                desc: "Upload your customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.",
-                detail: "Supports: Shopify orders CSV, customer CSV, or direct Shopify connection",
+                desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.",
+                detail: "Supports:Shopify exports, ecommerce CSVs, customer transaction data, and direct Shopify integration.",
                 color: "from-indigo-500/20 to-indigo-500/5",
                 border: "border-indigo-500/20",
               },
@@ -351,7 +351,7 @@ export default function LandingPage() {
               {
                 icon: <Store className="text-emerald-400" size={24} />,
                 title: "Shopify Auto-Sync",
-                desc: "Connect your store once and DataAgent X syncs automatically every week. Always up to date.",
+                desc: "Connect your Shopifystore once and DataAgent X syncs automatically every week. Always up to date.",
               },
             ].map((item, i) => (
               <div key={i} className="p-8 rounded-[32px] bg-white/[0.03] border border-white/[0.06] hover:border-indigo-500/30 transition-all duration-300 group backdrop-blur-xl">
