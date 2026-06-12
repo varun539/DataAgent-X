@@ -119,7 +119,7 @@ export default function LandingPage() {
         <section className="text-center max-w-5xl mx-auto">
           <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-indigo-400 text-xs font-bold tracking-widest uppercase mb-7">
-            <Zap size={14} /> AI-powered Shopify intelligence
+            <Zap size={14} /> AI-powered Customer & Revenue Intelligence
           </motion.div>
 
           <motion.h1 initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.06 }}
@@ -131,11 +131,14 @@ export default function LandingPage() {
 
           <motion.p initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }}
             className="text-lg md:text-xl text-slate-400 max-w-3xl mx-auto leading-relaxed mb-10">
-            DataAgent X scans your Shopify store and tells you exactly which customers
+            DataAgent X scans your store and tells you exactly which customers
             are quietly disappearing, where your revenue is leaking, and what to do about it —
             in plain English. No data team needed.
+            
           </motion.p>
-
+          <p className="text-sm text-slate-500 mb-10">
+           Works with Shopify exports, ecommerce CSVs, and customer transaction data.
+         </p>
           <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.18 }}
             className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <Link href={primaryHref}
