@@ -98,9 +98,6 @@ export default function LandingPage() {
             <h1 className="text-xl md:text-2xl font-black tracking-tight">
               DATAAGENT <span className="text-indigo-500">X</span>
             </h1>
-            <p className="text-[10px] uppercase tracking-widest text-slate-500 font-bold mt-1">
-              Shopify Revenue Intelligence
-            </p>
           </div>
         </div>
         {!checkingAuth && (
@@ -176,7 +173,7 @@ export default function LandingPage() {
               <span className="text-indigo-500">find your at-risk customers</span> live.
             </h2>
             <p className="text-slate-400 text-base">
-              3 minutes. Real data. See exactly what your store is missing.
+              Few minutes. Real data. Real AI insights. No technical skills required.
             </p>
           </div>
 
@@ -257,7 +254,7 @@ export default function LandingPage() {
               {
                 step: "01", icon: "📁",
                 title: "Upload Your Store Data",
-                desc: "Export your Shopify orders as a CSV file — or connect your store directly. Takes 30 seconds.",
+                desc: "Upload your customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.",
                 detail: "Supports: Shopify orders CSV, customer CSV, or direct Shopify connection",
                 color: "from-indigo-500/20 to-indigo-500/5",
                 border: "border-indigo-500/20",
@@ -455,8 +452,9 @@ export default function LandingPage() {
               <p className="text-[11px] text-slate-500 mb-6">cancel anytime</p>
               <ul className="space-y-3 text-sm text-slate-300 mb-8 flex-1">
                 {[
-                  "Unlimited analyses",
+                  "Unlimited analyses(fair use)",
                   "Shopify auto-sync (weekly)",
+                  "Upload any customer or revenue CSV",
                   "Smart leaving-customer alerts",
                   "AI Business Copilot",
                   "VIP customer tracking",
