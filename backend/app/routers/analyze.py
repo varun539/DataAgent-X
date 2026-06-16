@@ -2,10 +2,13 @@
 app/routers/analyze.py
 Thin HTTP wrapper around app.services.analyzer
 
-Added:
-- Instant churn alert after CSV upload for Starter + Pro users
-- Only fires if high risk customers detected
-- Smart — doesn't spam if no risk found
+Features:
+- CSV upload + ML analysis
+- Plan feature gating
+- Usage limits
+- Instant churn alert after upload
+- Report comparison (Won Back / Still At Risk / Newly Flagged)
+- Identifier type detection (id / email / name)
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ limiter = Limiter(key_func=get_remote_address)
 router  = APIRouter()
 logger  = logging.getLogger("dataagentx.analyze")
 
-MAX_FILE_SIZE = 25 * 1024 * 1024
+MAX_FILE_SIZE = 25 * 1024 * 1024  # 25MB
 MIN_ROWS      = 30
 
 PLAN_FEATURES = {
@@ -54,6 +57,10 @@ PLAN_FEATURES = {
     },
 }
 
+
+# ─────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────
 
 def _get_plan_features(plan: str) -> dict:
     return PLAN_FEATURES.get(plan, PLAN_FEATURES["free"])
@@ -87,6 +94,145 @@ def _apply_plan_gates(result: dict, plan: str) -> dict:
     return result
 
 
+def _detect_identifier_type(df: pd.DataFrame) -> tuple[str, str]:
+    """
+    Detect what customer identifier is available in the CSV.
+    Returns (identifier_type, identifier_quality)
+    """
+    cols = [c.lower() for c in df.columns]
+
+    if "customer_id" in cols or "customer id" in cols:
+        return "id", "excellent"
+    elif "email" in cols or "customer_email" in cols or "billing_email" in cols or "buyer_email" in cols:
+        return "email", "good"
+    elif "name" in cols or "customer_name" in cols or "customer name" in cols:
+        return "name", "warning"
+    else:
+        return "unknown", "warning"
+
+
+def _get_customer_identifier(customer: dict) -> str:
+    """
+    Get best unique identifier for a customer.
+    Priority: id → customer_id → email → name
+    """
+    return (
+        str(customer.get("id") or "").strip()
+        or str(customer.get("customer_id") or "").strip()
+        or str(customer.get("email") or "").strip()
+        or str(customer.get("customer_email") or "").strip()
+        or str(customer.get("name") or "").strip()
+        or "unknown"
+    ).lower()
+
+
+# ─────────────────────────────────────────────
+# REPORT COMPARISON
+# ─────────────────────────────────────────────
+
+async def _compare_with_previous(
+    user_id: str,
+    new_result: dict,
+    supabase,
+) -> dict:
+    """
+    Compare new report with previous to track customer changes.
+
+    Tags customers as:
+    - "new"           → newly flagged this week
+    - "still_at_risk" → was risky before, still risky
+    - "won_back"      → was risky before, bought again ✅
+    """
+    try:
+        # Get last 2 reports for this user
+        prev = supabase.table("reports").select(
+            "report_data"
+        ).eq("user_id", user_id).order(
+            "created_at", desc=True
+        ).limit(2).execute()
+
+        rows = prev.data or []
+
+        # No previous report → mark all customers as new
+        if len(rows) < 2:
+            risky = (new_result.get("customer_segments") or {}).get("risky", [])
+            for c in risky:
+                c["status"] = "new"
+            new_result["newly_at_risk"]      = risky
+            new_result["still_at_risk"]      = []
+            new_result["won_back_customers"] = []
+            return new_result
+
+        prev_data = rows[1].get("report_data", {}) or {}
+
+        # Get previous at-risk customers
+        prev_risky_full = (
+            prev_data.get("customer_segments") or {}
+        ).get("risky", []) or []
+
+        # Build previous risk ID set
+        prev_risky_ids = {
+            _get_customer_identifier(c)
+            for c in prev_risky_full
+            if _get_customer_identifier(c) != "unknown"
+        }
+
+        # Get new at-risk customers
+        new_risky = (
+            new_result.get("customer_segments") or {}
+        ).get("risky", []) or []
+
+        # Build new risk ID set
+        new_risky_ids = {
+            _get_customer_identifier(c)
+            for c in new_risky
+            if _get_customer_identifier(c) != "unknown"
+        }
+
+        # Tag each new at-risk customer
+        for c in new_risky:
+            cid = _get_customer_identifier(c)
+            if cid in prev_risky_ids:
+                c["status"] = "still_at_risk"
+            else:
+                c["status"] = "new"
+
+        # Find won-back customers
+        # Were at-risk before but NOT in new risky list = they bought again!
+        won_back = [
+            {**c, "status": "won_back"}
+            for c in prev_risky_full
+            if _get_customer_identifier(c) not in new_risky_ids
+            and _get_customer_identifier(c) != "unknown"
+        ]
+
+        # Add all to result
+        new_result["won_back_customers"] = won_back
+        new_result["newly_at_risk"] = [
+            c for c in new_risky if c.get("status") == "new"
+        ]
+        new_result["still_at_risk"] = [
+            c for c in new_risky if c.get("status") == "still_at_risk"
+        ]
+
+        logger.info(
+            "Report comparison: %d new risk, %d still risk, %d won back",
+            len(new_result["newly_at_risk"]),
+            len(new_result["still_at_risk"]),
+            len(won_back),
+        )
+
+        return new_result
+
+    except Exception as exc:
+        logger.warning("Compare with previous failed: %s", exc)
+        return new_result
+
+
+# ─────────────────────────────────────────────
+# INSTANT CHURN ALERT
+# ─────────────────────────────────────────────
+
 async def _send_instant_churn_alert(
     user_id: str,
     result: dict,
@@ -114,15 +260,14 @@ async def _send_instant_churn_alert(
         email = user_obj.email
 
         # Extract high risk customers
-        risky      = (result.get("customer_segments") or {}).get("risky", []) or []
-        high_risk  = [c for c in risky if (c.get("score") or 0) > 0.65]
+        risky     = (result.get("customer_segments") or {}).get("risky", []) or []
+        high_risk = [c for c in risky if (c.get("score") or 0) > 0.65]
         churn_risk = float(result.get("predicted_churn_risk", 0) or 0)
 
         if not high_risk:
             logger.info("No high risk customers in upload — skipping alert")
             return
 
-        # Send alert
         send_churn_alert_email(
             to_email=email,
             shop="Your Store (CSV Upload)",
@@ -151,29 +296,34 @@ async def analyze_csv(
     mode: str = Form("revenue"),
     user_id: str = Form("anonymous"),
 ):
-    # ── File validation ──────────────────────
+    # ── File type validation ─────────────────
     if not file.filename.lower().endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Only CSV files allowed")
+        raise HTTPException(status_code=400, detail="Only CSV files are allowed")
 
+    # ── File size validation ─────────────────
     content = await file.read()
-
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=400,
-            detail=f"File too large (max {MAX_FILE_SIZE // (1024 * 1024)} MB)",
+            detail=f"File too large. Maximum size is {MAX_FILE_SIZE // (1024 * 1024)}MB",
         )
 
     # ── Read CSV ─────────────────────────────
     try:
         df_raw = pd.read_csv(io.BytesIO(content))
     except Exception:
-        raise HTTPException(status_code=400, detail="Invalid CSV format")
+        raise HTTPException(status_code=400, detail="Invalid CSV format. Please check your file.")
 
+    # ── Minimum rows check ───────────────────
     if len(df_raw) < MIN_ROWS:
         raise HTTPException(
             status_code=400,
-            detail=f"Need ≥{MIN_ROWS} rows, got {len(df_raw)}",
+            detail=f"Not enough data. Need at least {MIN_ROWS} orders, got {len(df_raw)}. Export more order history from your store.",
         )
+
+    # ── Detect identifier type ───────────────
+    identifier_type, identifier_quality = _detect_identifier_type(df_raw)
+    logger.info("Identifier detected: type=%s quality=%s", identifier_type, identifier_quality)
 
     # ── Usage gate ───────────────────────────
     plan = "free"
@@ -196,7 +346,7 @@ async def analyze_csv(
                 },
             )
 
-    # ── Run analysis ─────────────────────────
+    # ── Run ML analysis ──────────────────────
     try:
         result = await analyze_dataframe(
             df_raw=df_raw,
@@ -209,6 +359,11 @@ async def analyze_csv(
     except Exception as exc:
         logger.exception("Analysis failed")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}")
+
+    # ── Add identifier info to result ────────
+    result["identifier_type"]    = identifier_type
+    result["identifier_quality"] = identifier_quality
+    result["total_rows"]         = len(df_raw)
 
     # ── Increment usage ──────────────────────
     if user_id != "anonymous":
@@ -229,10 +384,19 @@ async def analyze_csv(
             "created_at":  (result.get("_meta", {}) or {}).get("created_at"),
         }).execute()
     except Exception as exc:
-        logger.warning(f"Supabase save failed: {exc}")
+        logger.warning("Supabase save failed: %s", exc)
 
-    # ── Instant churn alert for paid users ───
-    # Fire and forget — don't block the response
+    # ── Compare with previous report ─────────
+    # Tags customers: won_back / still_at_risk / newly_at_risk
+    if user_id != "anonymous" and plan in ("starter", "pro"):
+        try:
+            supabase = get_supabase_admin()
+            result = await _compare_with_previous(user_id, result, supabase)
+        except Exception as exc:
+            logger.warning("Report comparison failed: %s", exc)
+
+    # ── Instant churn alert ──────────────────
+    # Fire and forget — doesn't block response
     if user_id != "anonymous" and plan in ("starter", "pro"):
         try:
             import asyncio
@@ -357,7 +521,7 @@ async def get_usage(user_id: str):
             "plan_features":  _get_plan_features(plan),
         }
     except Exception as exc:
-        logger.warning(f"Usage fetch failed: {exc}")
+        logger.warning("Usage fetch failed: %s", exc)
         return {
             "user_id":        user_id,
             "plan":           "free",
