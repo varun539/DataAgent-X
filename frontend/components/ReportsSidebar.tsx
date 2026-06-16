@@ -8,6 +8,7 @@ interface ReportMeta {
   report_type?: string;
   created_at: string;
   forecast?: number;
+  currency?: string; 
   health_score?: number;
   repeat_rate?: number;
   high_risk_customers?: number;
@@ -40,11 +41,12 @@ export default function ReportsSidebar({
       return iso;
     }
   };
-
-  const fmtCurrency = (v: number) =>
-    v >= 100000 ? `₹${(v / 100000).toFixed(1)}L`
-    : v >= 1000  ? `₹${(v / 1000).toFixed(0)}k`
-    : `₹${v.toFixed(0)}`;
+// ✅ Fix — accept currency as parameter
+  const fmtCurrency = (v: number, currency: string = "$") =>
+    v >= 1000000 ? `${currency}${(v / 1000000).toFixed(1)}M`
+    : v >= 1000  ? `${currency}${(v / 1000).toFixed(0)}k`
+    : `${currency}${v.toFixed(0)}`;
+    
 
   return (
     <aside className="hidden lg:flex w-68 xl:w-72 border-r border-white/[0.05] flex-col bg-[#07070f] flex-shrink-0 h-screen">
@@ -153,7 +155,7 @@ export default function ReportsSidebar({
                     <TrendingUp size={8} className="text-emerald-400 mx-auto mb-0.5" />
                     <p className="text-[9px] text-slate-600 font-medium leading-none mb-0.5">Revenue</p>
                     <p className="text-[10px] font-black text-emerald-400 leading-none">
-                      {r.forecast ? fmtCurrency(r.forecast) : "—"}
+                      {r.forecast ? fmtCurrency(r.forecast, r.currency || "$") : "—"}
                     </p>
                   </div>
 
