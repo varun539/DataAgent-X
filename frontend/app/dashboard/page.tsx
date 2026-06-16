@@ -415,7 +415,6 @@ export default function Dashboard() {
     if (!res.ok) throw new Error("Poll failed");
     return res.json();
   };
-
   const loadDashboard = async (uid: string) => {
     if (!uid) return;
     setLoading(true);
@@ -424,43 +423,60 @@ export default function Dashboard() {
         _fetchReports(uid),
         fetch(`${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`),
       ]);
-
+  
       const reportList = reps.reports || [];
       setReports(reportList);
-
-
-      // ✅ Replace with:
+  
+      // ── Usage + Trial check ──
       try {
         const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
         if (usageRes.ok) {
           const u = await usageRes.json();
-          setUserPlan(u.plan);
+          // Trial users get full Pro access
+          const effectivePlan = u.trial ? "pro" : u.plan;
+          setUserPlan(effectivePlan);
           setPlanFeatures(u.plan_features || {});
+  
+          // Show days left in trial
+          if (u.trial && u.trial_days_left) {
+            setTrialDaysLeft(u.trial_days_left);
+          }
+  
+          // Auto-show upgrade modal if trial just expired
+          if (u.trial_expired && !u.trial) {
+            setShowUpgrade(true);
+          }
         }
       } catch {}
-
-      
-
+  
+      // ── Stores ──
       if (storeRes.ok) {
         const s = await storeRes.json();
         setStores(s.stores || []);
       }
-      
-        
+  
     } catch (err) {
       console.error("Dashboard load failed:", err);
     } finally {
       setLoading(false);
     }
   };
+  
   const openReport = async (reportId: string) => {
     setLoading(true);
     try {
       const currentIndex = reports.findIndex(r => r.id === reportId);
-      const current = await _fetchReport(reportId);
+      const current      = await _fetchReport(reportId);
       setSelectedReport(current);
-      if (current?.plan) setUserPlan(current.plan);
-      if (current?.plan_features) setPlanFeatures(current.plan_features);
+  
+      // Use trial plan from state not from report
+      if (current?.plan && current.plan !== "trial") {
+        setUserPlan(current.plan);
+      }
+      if (current?.plan_features) {
+        setPlanFeatures(current.plan_features);
+      }
+  
       const prev = reports[currentIndex + 1];
       if (prev?.id) {
         setComparisonReport(await _fetchReport(prev.id));
@@ -473,7 +489,6 @@ export default function Dashboard() {
       setLoading(false);
     }
   };
-
   const getValidShop = () => {
     const shop = shopDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
     return shop && shop.endsWith(".myshopify.com") ? shop : null;
