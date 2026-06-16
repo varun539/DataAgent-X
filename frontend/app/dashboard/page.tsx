@@ -72,7 +72,6 @@ interface AnalysisResult {
   };
   metrics?: any;
 }
-
 // ─────────────────────────────────────────────
 // DESIGN ATOMS
 // ─────────────────────────────────────────────
@@ -589,6 +588,13 @@ export default function Dashboard() {
     router.replace("/login");
   };
 
+
+useEffect(() => {
+  const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
+  ping();
+  const interval = setInterval(ping, 5 * 60 * 1000);
+  return () => clearInterval(interval);
+}, []);
   // Auth
   useEffect(() => {
     let mounted = true;
@@ -726,7 +732,7 @@ export default function Dashboard() {
                 savedQA={savedQA}
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
-            )}      
+            )}     
             {/* CSV upload */}
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
@@ -945,7 +951,7 @@ export default function Dashboard() {
 
               {/* 5. Customer Intelligence */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <CustomerRisk customers={selectedReport.customer_segments?.risky || []} />  
+                <CustomerRisk   customers={selectedReport.customer_segments?.risky || []}   wonBack={(selectedReport as any).won_back_customers || []}   newlyAtRisk={(selectedReport as any).newly_at_risk || []}   stillAtRisk={(selectedReport as any).still_at_risk || []} />  
                 <VipCustomers
                   customers={selectedReport.customer_segments?.loyal || []}
                   plan={userPlan}
