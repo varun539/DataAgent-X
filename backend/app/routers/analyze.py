@@ -439,6 +439,7 @@ async def list_reports(user_id: str, limit: int = 20):
                 "report_type":         row.get("report_type"),
                 "created_at":          row.get("created_at"),
                 "forecast":            data.get("monthly_revenue_forecast", 0),
+                "currency": (data.get("revenue", {}) or {}).get("currency", "$"),
                 "health_score":        retention.get("customer_health_score", 0),
                 "repeat_rate":         retention.get("repeat_customer_rate", 0),
                 "high_risk_customers": retention.get("high_risk_customers", 0),
