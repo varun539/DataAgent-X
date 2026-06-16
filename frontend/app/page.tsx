@@ -378,34 +378,37 @@ export default function LandingPage() {
               Start completely free. Upgrade only when you see the value — and you will.
             </p>
           </div>
-
-          <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto">
-
-            {/* FREE */}
-            <div className="p-8 rounded-[32px] bg-white/[0.02] border border-white/[0.06] backdrop-blur-xl flex flex-col">
-              <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-4">Free</p>
-              <div className="flex items-end gap-2 mb-1">
-                <h3 className="text-4xl font-black">$0</h3>
-              </div>
-              <p className="text-[11px] text-slate-600 mb-6">No card required</p>
-              <ul className="space-y-3 text-sm text-slate-500 mb-8 flex-1">
-                {[
-                  "3 analyses total",
-                  "CSV upload only",
-                  "Basic revenue insights",
-                  "No Shopify connection",
-                ].map(f => (
-                  <li key={f} className="flex items-center gap-2">
-                    <CheckCircle2 size={14} className="text-slate-600 flex-shrink-0" /> {f}
-                  </li>
-                ))}
-              </ul>
-              <Link href="/login"
-                className="w-full py-3 rounded-2xl bg-white/5 border border-white/10 text-slate-400 font-black text-sm text-center hover:bg-white/10 transition-all">
-                Start Free
-              </Link>
+          
+          // ✅ Replace with Trial card:
+          <div className="p-8 rounded-[32px] bg-white/[0.02] border border-indigo-500/20 backdrop-blur-xl flex flex-col">
+            <p className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-4">
+              Free Trial
+            </p>
+            <div className="flex items-end gap-2 mb-1">
+              <h3 className="text-4xl font-black">$0</h3>
             </div>
-
+            <p className="text-[11px] text-slate-600 mb-6">
+              7 days free · No card required
+            </p>
+            <ul className="space-y-3 text-sm text-slate-400 mb-8 flex-1">
+              {[
+                "7 days full Pro access",
+                "All features unlocked",
+                "No credit card needed",
+                "Unlimited analyses",
+                "AI Business Copilot",
+                "VIP customer tracking",
+                "PDF export",
+              ].map(f => (
+                <PricingFeature key={f} text={f} />
+              ))}
+            </ul>
+            <Link href="/login"
+              className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 
+              text-white font-black text-sm text-center transition-all">
+              Start Free Trial →
+            </Link>
+          </div>
             {/* STARTER */}
             <div className="p-8 rounded-[32px] bg-white/[0.03] border border-white/[0.07] backdrop-blur-xl flex flex-col">
               <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-4">Starter</p>
