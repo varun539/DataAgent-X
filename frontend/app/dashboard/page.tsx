@@ -394,6 +394,8 @@ export default function Dashboard() {
   const [planFeatures, setPlanFeatures] = useState<Record<string, boolean>>({});
   const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
+  const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
+  
   
   
 
@@ -657,9 +659,26 @@ useEffect(() => {
       userEmail={userEmail}
     />
   )}
-        
+  {/* Trial Banner */}
+  {trialDaysLeft !== null && trialDaysLeft > 0 && (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 
+      px-5 py-3 rounded-2xl bg-indigo-500/90 backdrop-blur 
+      border border-indigo-400/30 flex items-center gap-3 shadow-xl">
+      <Zap size={14} className="text-white" />
+      <span className="text-sm font-semibold text-white">
+        🎉 Free trial — {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left · Full Pro access
+      </span>
+      <button
+        onClick={() => setShowUpgrade(true)}
+        className="text-[11px] font-black text-white bg-white/20 
+          hover:bg-white/30 px-3 py-1.5 rounded-lg transition-colors ml-2">
+        Upgrade →
+      </button>
+    </div>
+  )
       {/* Ambient glows */}
       <div className="pointer-events-none fixed inset-0 z-0">
+        
         <div className="absolute top-0 left-1/4 w-96 h-96 bg-indigo-600/8 rounded-full blur-[120px]" />
         <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-violet-600/6 rounded-full blur-[120px]" />
       </div>
