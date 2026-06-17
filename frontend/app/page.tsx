@@ -8,14 +8,11 @@ import {
   Sparkles, Zap, ArrowRight, LayoutDashboard,
   TrendingUp, ShieldAlert, Users, BarChart3,
   Store, Crown, PlayCircle, CheckCircle2,
-  ArrowUpRight, Bell, Mail, FileText, Infinity,
+  ArrowUpRight,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import UpgradeModal from "@/components/UpgradeModal";
 
-// ─────────────────────────────────────────────
-// ATOMS
-// ─────────────────────────────────────────────
 function MiniStat({ label, value, tone = "indigo" }: { label: string; value: string; tone?: string }) {
   const tones: Record<string, string> = {
     indigo:  "text-indigo-400",
@@ -40,9 +37,6 @@ function PricingFeature({ text }: { text: string }) {
   );
 }
 
-// ─────────────────────────────────────────────
-// MAIN
-// ─────────────────────────────────────────────
 export default function LandingPage() {
   const router = useRouter();
   const [isLoggedIn,   setIsLoggedIn]   = useState(false);
@@ -84,35 +78,30 @@ export default function LandingPage() {
         <UpgradeModal onClose={() => setShowUpgrade(false)} userId={userId} userEmail={userEmail} />
       )}
 
-      {/* BG glows */}
       <div className="fixed top-[-10%] left-[-10%] w-[40%] h-[40%] bg-indigo-600/10 blur-[120px] rounded-full pointer-events-none" />
       <div className="fixed bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-purple-600/10 blur-[120px] rounded-full pointer-events-none" />
 
-      {/* ── NAV ── */}
+      {/* NAV */}
       <nav className="flex items-center justify-between px-6 md:px-8 py-6 max-w-7xl mx-auto relative z-20">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/20">
             <Sparkles size={20} />
           </div>
-          <div>
-            <h1 className="text-xl md:text-2xl font-black tracking-tight">
-              DATAAGENT <span className="text-indigo-500">X</span>
-            </h1>
-          </div>
+          <h1 className="text-xl md:text-2xl font-black tracking-tight">
+            DATAAGENT <span className="text-indigo-500">X</span>
+          </h1>
         </div>
         {!checkingAuth && (
-          <div className="flex items-center gap-3">
-            <Link href={primaryHref}
-              className="px-4 md:px-5 py-3 rounded-2xl bg-white/[0.03] border border-white/[0.08] text-sm font-semibold hover:bg-white/[0.06] transition-all flex items-center gap-2">
-              {isLoggedIn ? <><LayoutDashboard size={16} /> Dashboard</> : "Sign In"}
-            </Link>
-          </div>
+          <Link href={primaryHref}
+            className="px-4 md:px-5 py-3 rounded-2xl bg-white/[0.03] border border-white/[0.08] text-sm font-semibold hover:bg-white/[0.06] transition-all flex items-center gap-2">
+            {isLoggedIn ? <><LayoutDashboard size={16} /> Dashboard</> : "Sign In"}
+          </Link>
         )}
       </nav>
 
       <main className="max-w-7xl mx-auto px-6 md:px-8 pt-10 md:pt-16 pb-24 relative z-10">
 
-        {/* ── HERO ── */}
+        {/* HERO */}
         <section className="text-center max-w-5xl mx-auto">
           <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-indigo-400 text-xs font-bold tracking-widest uppercase mb-7">
@@ -127,15 +116,15 @@ export default function LandingPage() {
           </motion.h1>
 
           <motion.p initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }}
-            className="text-lg md:text-xl text-slate-400 max-w-3xl mx-auto leading-relaxed mb-10">
-            DataAgent X scans your store and tells you exactly which customers
-            are quietly disappearing, where your revenue is leaking, and what to do about it —
-            in plain English. No data team needed.
-            
+            className="text-lg md:text-xl text-slate-400 max-w-3xl mx-auto leading-relaxed mb-4">
+            DataAgent X scans your store and tells you exactly which customers are quietly disappearing,
+            where your revenue is leaking, and what to do about it — in plain English. No data team needed.
           </motion.p>
+
           <p className="text-sm text-slate-500 mb-10">
-           Works with Shopify exports, ecommerce CSVs, and customer transaction data.
-         </p>
+            Works with Shopify exports, ecommerce CSVs, and customer transaction data.
+          </p>
+
           <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.18 }}
             className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <Link href={primaryHref}
@@ -154,7 +143,7 @@ export default function LandingPage() {
           </motion.p>
         </section>
 
-        {/* ── TRUST STRIP ── */}
+        {/* TRUST STRIP */}
         <section className="mt-16 md:mt-20 grid grid-cols-2 md:grid-cols-4 gap-4">
           <MiniStat label="Revenue Forecast" value="7-Day"  tone="emerald" />
           <MiniStat label="Leaving Customers" value="Live"  tone="red" />
@@ -162,7 +151,7 @@ export default function LandingPage() {
           <MiniStat label="Shopify Sync"      value="Auto"  tone="indigo" />
         </section>
 
-        {/* ── VIDEO SECTION ── */}
+        {/* VIDEO */}
         <section id="video" className="mt-24 md:mt-32">
           <div className="text-center max-w-3xl mx-auto mb-10">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-indigo-400 text-xs font-bold tracking-widest uppercase mb-5">
@@ -176,8 +165,6 @@ export default function LandingPage() {
               Few minutes. Real data. Real AI insights. No technical skills required.
             </p>
           </div>
-
-          {/* YouTube Embed */}
           <div className="max-w-4xl mx-auto">
             <div className="relative rounded-[28px] overflow-hidden border border-white/[0.08] shadow-2xl shadow-indigo-500/10"
               style={{ paddingBottom: "56.25%", height: 0 }}>
@@ -189,8 +176,6 @@ export default function LandingPage() {
                 className="absolute top-0 left-0 w-full h-full"
               />
             </div>
-
-            {/* Below video CTA */}
             <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-4">
               <Link href={primaryHref}
                 className="px-8 py-4 bg-white text-black rounded-2xl font-black hover:bg-slate-200 transition-all flex items-center gap-3">
@@ -204,7 +189,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* ── PAIN POINT ── */}
+        {/* PAIN POINT */}
         <section className="mt-24 md:mt-32">
           <div className="max-w-4xl mx-auto rounded-[32px] bg-red-500/5 border border-red-500/15 p-10 md:p-14 text-center">
             <p className="text-red-400 text-xs font-black uppercase tracking-widest mb-4">The problem every store has</p>
@@ -233,7 +218,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* ── HOW IT WORKS ── */}
+        {/* HOW IT WORKS */}
         <section id="demo" className="mt-24 md:mt-32">
           <div className="text-center max-w-3xl mx-auto mb-16">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-indigo-400 text-xs font-bold tracking-widest uppercase mb-5">
@@ -241,43 +226,20 @@ export default function LandingPage() {
             </div>
             <h2 className="text-4xl md:text-5xl font-black leading-tight mb-4">
               From your store data to<br />
-              <span className="text-indigo-500">clear answers in Few Minutes.</span>
+              <span className="text-indigo-500">clear answers in minutes.</span>
             </h2>
             <p className="text-slate-400 text-base leading-relaxed">
               No setup. No technical knowledge needed. Just upload your data and get answers instantly.
             </p>
           </div>
-
           <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto relative">
             <div className="hidden md:block absolute top-12 left-[33%] right-[33%] h-px bg-gradient-to-r from-indigo-500/30 via-indigo-500/60 to-indigo-500/30" />
             {[
-              {
-                step: "01", icon: "📁",
-                title: "Upload Your Store Data",
-                desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.",
-                detail: "Supports:Shopify exports, ecommerce CSVs, customer transaction data, and direct Shopify integration.",
-                color: "from-indigo-500/20 to-indigo-500/5",
-                border: "border-indigo-500/20",
-              },
-              {
-                step: "02", icon: "🤖",
-                title: "AI Scans Everything",
-                desc: "Our AI reads every order, every customer, every pattern — and flags what needs your attention.",
-                detail: "Machine learning models + GPT-4o insights — all running on your real data",
-                color: "from-violet-500/20 to-violet-500/5",
-                border: "border-violet-500/20",
-              },
-              {
-                step: "03", icon: "📊",
-                title: "Get Clear Answers",
-                desc: "See which customers are about to leave, where money is leaking, and exactly what to do next.",
-                detail: "Plain English report — no jargon, no confusing charts, just actions",
-                color: "from-emerald-500/20 to-emerald-500/5",
-                border: "border-emerald-500/20",
-              },
+              { step: "01", icon: "📁", title: "Upload Your Store Data", desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.", detail: "Supports: Shopify exports, ecommerce CSVs, customer transaction data, and direct Shopify integration.", color: "from-indigo-500/20 to-indigo-500/5", border: "border-indigo-500/20" },
+              { step: "02", icon: "🤖", title: "AI Scans Everything", desc: "Our AI reads every order, every customer, every pattern — and flags what needs your attention.", detail: "Machine learning models + GPT-4o insights — all running on your real data", color: "from-violet-500/20 to-violet-500/5", border: "border-violet-500/20" },
+              { step: "03", icon: "📊", title: "Get Clear Answers", desc: "See which customers are about to leave, where money is leaking, and exactly what to do next.", detail: "Plain English report — no jargon, no confusing charts, just actions", color: "from-emerald-500/20 to-emerald-500/5", border: "border-emerald-500/20" },
             ].map((item, i) => (
-              <motion.div key={i}
-                initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.15 }}
+              <motion.div key={i} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.15 }}
                 className={`relative p-8 rounded-[32px] bg-gradient-to-b ${item.color} border ${item.border} backdrop-blur-xl`}>
                 <div className="flex items-center justify-between mb-6">
                   <span className="text-4xl">{item.icon}</span>
@@ -289,8 +251,6 @@ export default function LandingPage() {
               </motion.div>
             ))}
           </div>
-
-          {/* What you get */}
           <div className="mt-16 max-w-4xl mx-auto grid md:grid-cols-2 gap-4">
             {[
               { icon: "🚨", title: "Customers About to Leave", desc: "Every customer gets a risk score. See who's about to disappear before they do." },
@@ -311,7 +271,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* ── FEATURES ── */}
+        {/* FEATURES */}
         <section className="mt-24 md:mt-32">
           <div className="text-center max-w-3xl mx-auto mb-12">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-slate-400 text-xs font-bold tracking-widest uppercase mb-5">
@@ -323,36 +283,12 @@ export default function LandingPage() {
           </div>
           <div className="grid md:grid-cols-3 gap-6">
             {[
-              {
-                icon: <TrendingUp className="text-indigo-400" size={24} />,
-                title: "Revenue Forecasting",
-                desc: "See your next 7 days of revenue with confidence ranges. Plan your week before it starts.",
-              },
-              {
-                icon: <Users className="text-red-400" size={24} />,
-                title: "Customers About to Leave",
-                desc: "AI flags every customer who shows signs of leaving — with exact days since last order and risk score.",
-              },
-              {
-                icon: <ShieldAlert className="text-amber-400" size={24} />,
-                title: "Money Leak Detection",
-                desc: "Find where your revenue silently disappears — discount dependency, weak retention, revenue concentration.",
-              },
-              {
-                icon: <Crown className="text-amber-400" size={24} />,
-                title: "VIP Customer Tracking",
-                desc: "Your top buyers ranked by lifetime value. Know who to protect, reward, and never lose.",
-              },
-              {
-                icon: <BarChart3 className="text-indigo-400" size={24} />,
-                title: "AI Business Copilot",
-                desc: "Ask anything — 'Which product drives most revenue?' — and get an instant answer based on your real data.",
-              },
-              {
-                icon: <Store className="text-emerald-400" size={24} />,
-                title: "Shopify Auto-Sync",
-                desc: "Connect your Shopifystore once and DataAgent X syncs automatically every week. Always up to date.",
-              },
+              { icon: <TrendingUp className="text-indigo-400" size={24} />, title: "Revenue Forecasting", desc: "See your next 7 days of revenue with confidence ranges. Plan your week before it starts." },
+              { icon: <Users className="text-red-400" size={24} />, title: "Customers About to Leave", desc: "AI flags every customer who shows signs of leaving — with exact days since last order and risk score." },
+              { icon: <ShieldAlert className="text-amber-400" size={24} />, title: "Money Leak Detection", desc: "Find where your revenue silently disappears — discount dependency, weak retention, revenue concentration." },
+              { icon: <Crown className="text-amber-400" size={24} />, title: "VIP Customer Tracking", desc: "Your top buyers ranked by lifetime value. Know who to protect, reward, and never lose." },
+              { icon: <BarChart3 className="text-indigo-400" size={24} />, title: "AI Business Copilot", desc: "Ask anything — 'Which product drives most revenue?' — and get an instant answer based on your real data." },
+              { icon: <Store className="text-emerald-400" size={24} />, title: "Shopify Auto-Sync", desc: "Connect your Shopify store once and DataAgent X syncs automatically every week. Always up to date." },
             ].map((item, i) => (
               <div key={i} className="p-8 rounded-[32px] bg-white/[0.03] border border-white/[0.06] hover:border-indigo-500/30 transition-all duration-300 group backdrop-blur-xl">
                 <div className="w-14 h-14 rounded-2xl bg-white/[0.04] flex items-center justify-center mb-6 border border-white/[0.05] group-hover:scale-110 transition-transform">
@@ -365,7 +301,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* ── PRICING ── */}
+        {/* PRICING */}
         <section id="pricing" className="mt-24 md:mt-32">
           <div className="text-center max-w-3xl mx-auto mb-12">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/[0.03] border border-white/[0.08] text-slate-400 text-xs font-bold tracking-widest uppercase mb-5">
@@ -375,40 +311,36 @@ export default function LandingPage() {
               One customer saved pays for months.
             </h2>
             <p className="text-slate-500 text-base md:text-lg leading-relaxed">
-              Start completely free. Upgrade only when you see the value — and you will.
+              Start completely free for 7 days. Upgrade only when you see the value — and you will.
             </p>
           </div>
-          
-          // ✅ Replace with Trial card:
-          <div className="p-8 rounded-[32px] bg-white/[0.02] border border-indigo-500/20 backdrop-blur-xl flex flex-col">
-            <p className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-4">
-              Free Trial
-            </p>
-            <div className="flex items-end gap-2 mb-1">
-              <h3 className="text-4xl font-black">$0</h3>
+
+          <div className="grid md:grid-cols-3 gap-6 max-w-5xl mx-auto">
+
+            {/* FREE TRIAL */}
+            <div className="p-8 rounded-[32px] bg-white/[0.02] border border-indigo-500/20 backdrop-blur-xl flex flex-col">
+              <p className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-4">Free Trial</p>
+              <div className="flex items-end gap-2 mb-1">
+                <h3 className="text-4xl font-black">$0</h3>
+              </div>
+              <p className="text-[11px] text-slate-600 mb-6">7 days free · No card required</p>
+              <ul className="space-y-3 text-sm text-slate-400 mb-8 flex-1">
+                {[
+                  "7 days full Pro access",
+                  "All features unlocked",
+                  "No credit card needed",
+                  "Unlimited analyses",
+                  "AI Business Copilot",
+                  "VIP customer tracking",
+                  "PDF export",
+                ].map(f => <PricingFeature key={f} text={f} />)}
+              </ul>
+              <Link href="/login"
+                className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm text-center transition-all">
+                Start Free Trial →
+              </Link>
             </div>
-            <p className="text-[11px] text-slate-600 mb-6">
-              7 days free · No card required
-            </p>
-            <ul className="space-y-3 text-sm text-slate-400 mb-8 flex-1">
-              {[
-                "7 days full Pro access",
-                "All features unlocked",
-                "No credit card needed",
-                "Unlimited analyses",
-                "AI Business Copilot",
-                "VIP customer tracking",
-                "PDF export",
-              ].map(f => (
-                <PricingFeature key={f} text={f} />
-              ))}
-            </ul>
-            <Link href="/login"
-              className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 
-              text-white font-black text-sm text-center transition-all">
-              Start Free Trial →
-            </Link>
-          </div>
+
             {/* STARTER */}
             <div className="p-8 rounded-[32px] bg-white/[0.03] border border-white/[0.07] backdrop-blur-xl flex flex-col">
               <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-4">Starter</p>
@@ -430,9 +362,7 @@ export default function LandingPage() {
                   "Weekly AI email digest",
                   "PDF export",
                   "Email support",
-                ].map(f => (
-                  <PricingFeature key={f} text={f} />
-                ))}
+                ].map(f => <PricingFeature key={f} text={f} />)}
               </ul>
               <button onClick={handlePricingClick}
                 className="w-full py-3 rounded-2xl bg-white text-black font-black text-sm hover:bg-slate-100 transition-all flex items-center justify-center gap-2">
@@ -455,7 +385,7 @@ export default function LandingPage() {
               <p className="text-[11px] text-slate-500 mb-6">cancel anytime</p>
               <ul className="space-y-3 text-sm text-slate-300 mb-8 flex-1">
                 {[
-                  "Unlimited analyses(fair use)",
+                  "Unlimited analyses (fair use)",
                   "Shopify auto-sync (weekly)",
                   "Upload any customer or revenue CSV",
                   "Smart leaving-customer alerts",
@@ -466,27 +396,25 @@ export default function LandingPage() {
                   "PDF export",
                   "Priority AI processing",
                   "Priority support",
-                ].map(f => (
-                  <PricingFeature key={f} text={f} />
-                ))}
+                ].map(f => <PricingFeature key={f} text={f} />)}
               </ul>
               <button onClick={handlePricingClick}
                 className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm transition-all flex items-center justify-center gap-2">
                 Get Pro <ArrowRight size={14} />
               </button>
             </div>
+
           </div>
 
-          {/* ROI callout */}
           <div className="mt-8 max-w-2xl mx-auto text-center p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/15">
             <p className="text-emerald-400 text-sm font-semibold">
-              💡 If DataAgent X spots one customer about to leave — and you win them back with a simple email — 
+              💡 If DataAgent X spots one customer about to leave — and you win them back with a simple email —
               that one customer could pay for 6 months of Pro.
             </p>
           </div>
         </section>
 
-        {/* ── FINAL CTA ── */}
+        {/* FINAL CTA */}
         <section className="mt-24 md:mt-32 text-center">
           <div className="max-w-4xl mx-auto rounded-[36px] border border-white/[0.08] bg-white/[0.03] backdrop-blur-xl p-10 md:p-14">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs font-bold tracking-widest uppercase mb-5">
@@ -519,9 +447,8 @@ export default function LandingPage() {
 
       </main>
 
-      {/* ── FOOTER ── */}
       <footer className="px-6 md:px-8 pb-10 text-center text-xs text-slate-600">
-        © {new Date().getFullYear()} DataAgent X · Built for Shopify store owners ·{" "}
+        © {new Date().getFullYear()} DataAgent X · Built for store owners ·{" "}
         <Link href="/privacy" className="hover:text-slate-400 transition-colors">Privacy</Link>
         {" · "}
         <Link href="/terms" className="hover:text-slate-400 transition-colors">Terms</Link>
