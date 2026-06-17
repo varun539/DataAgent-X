@@ -350,6 +350,46 @@ function EmptyState({ onConnect, onFileSelect, hasStore }: {
     </motion.div>
   );
 }
+// ─────────────────────────────────────────────
+// TRIAL EXPIRED PAYWALL
+// ─────────────────────────────────────────────
+function TrialExpiredWall({ onUpgradeClick }: { onUpgradeClick: () => void }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="flex flex-col items-center justify-center min-h-[60vh] text-center px-4"
+    >
+      <div className="relative mb-8">
+        <div className="absolute inset-0 bg-red-500/15 blur-3xl rounded-full scale-150" />
+        <div className="relative w-20 h-20 bg-white/[0.03] border border-white/10 rounded-3xl flex items-center justify-center">
+          <Lock size={32} className="text-slate-400" />
+        </div>
+      </div>
+
+      <h3 className="text-2xl font-black text-white mb-2">
+        Your free trial has ended
+      </h3>
+
+      <p className="text-slate-400 text-sm max-w-sm mb-8 leading-relaxed">
+        Your analysis is ready — but to see your revenue forecast, at-risk customers,
+        VIP tracking, and AI insights, you'll need to choose a plan.
+      </p>
+
+      <button
+        onClick={onUpgradeClick}
+        className="px-8 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm transition-all"
+      >
+        See plans — from $29/month →
+      </button>
+
+      <p className="text-[11px] text-slate-600 mt-5">
+        Cancel anytime · Secure payment via Lemon Squeezy
+      </p>
+    </motion.div>
+  );
+}
+
 
 // ─────────────────────────────────────────────
 // MAIN DASHBOARD
@@ -857,12 +897,15 @@ useEffect(() => {
         <div className="p-4 lg:p-8 max-w-7xl mx-auto pb-8">
           {loading && !selectedReport ? (
             <DashboardSkeleton />
+    
           ) : !selectedReport ? (
             <EmptyState
               onConnect={connectShopify}
               onFileSelect={handleFileSelect}
               hasStore={hasConnectedStore}
             />
+          ) : userPlan === "free" ? (
+            <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
           ) : (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
