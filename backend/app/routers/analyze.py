@@ -492,8 +492,14 @@ async def get_report(report_id: str):
 # USAGE / PLAN
 # ─────────────────────────────────────────────
 
+# ─────────────────────────────────────────────
+# USAGE / PLAN
+# ─────────────────────────────────────────────
+
 @router.get("/usage/{user_id}")
 async def get_usage(user_id: str):
+    from app.routers.billing import _is_in_trial, _get_trial_days_left
+
     try:
         supabase = get_supabase_admin()
         resp = (
@@ -504,29 +510,60 @@ async def get_usage(user_id: str):
             .execute()
         )
         rows = resp.data or []
+
         if not rows:
+            # Brand new user, no row yet → full trial
             return {
-                "user_id":        user_id,
-                "plan":           "free",
-                "analyses_used":  0,
-                "analyses_limit": 3,
-                "plan_features":  _get_plan_features("free"),
+                "user_id":         user_id,
+                "plan":            "free",
+                "analyses_used":   0,
+                "analyses_limit":  3,
+                "plan_features":   _get_plan_features("free"),
+                "trial":           True,
+                "trial_days_left": 7,
+                "trial_expired":   False,
             }
-        row  = rows[0]
-        plan = row.get("plan", "free")
+
+        row         = rows[0]
+        plan        = row.get("plan", "free")
+        trial_start = row.get("trial_start") or row.get("created_at")
+
+        # Already paid → never in trial, regardless of dates
+        if plan in ("starter", "pro"):
+            return {
+                "user_id":         user_id,
+                "plan":            plan,
+                "analyses_used":   row.get("analyses_used", 0),
+                "analyses_limit":  row.get("analyses_limit", 3),
+                "plan_features":   _get_plan_features(plan),
+                "trial":           False,
+                "trial_days_left": 0,
+                "trial_expired":   False,
+            }
+
+        in_trial  = _is_in_trial(trial_start)
+        days_left = _get_trial_days_left(trial_start) if in_trial else 0
+
         return {
-            "user_id":        user_id,
-            "plan":           plan,
-            "analyses_used":  row.get("analyses_used", 0),
-            "analyses_limit": row.get("analyses_limit", 3),
-            "plan_features":  _get_plan_features(plan),
+            "user_id":         user_id,
+            "plan":            plan,
+            "analyses_used":   row.get("analyses_used", 0),
+            "analyses_limit":  row.get("analyses_limit", 3),
+            "plan_features":   _get_plan_features(plan),
+            "trial":           in_trial,
+            "trial_days_left": days_left,
+            "trial_expired":   (not in_trial) and plan == "free",
         }
+
     except Exception as exc:
         logger.warning("Usage fetch failed: %s", exc)
         return {
-            "user_id":        user_id,
-            "plan":           "free",
-            "analyses_used":  0,
-            "analyses_limit": 3,
-            "plan_features":  _get_plan_features("free"),
+            "user_id":         user_id,
+            "plan":            "free",
+            "analyses_used":   0,
+            "analyses_limit":  3,
+            "plan_features":   _get_plan_features("free"),
+            "trial":           False,
+            "trial_days_left": 0,
+            "trial_expired":   False,
         }
