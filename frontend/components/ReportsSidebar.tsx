@@ -1,6 +1,7 @@
 "use client";
 
 import { FileText, LogOut, Sparkles, TrendingUp, AlertTriangle, RefreshCw, ChevronRight } from "lucide-react";
+import Link from "next/link";
 
 interface ReportMeta {
   id: string;
@@ -53,7 +54,7 @@ export default function ReportsSidebar({
 
       {/* ── LOGO ── */}
       <div className="p-5 border-b border-white/[0.05] flex-shrink-0">
-        <div className="flex items-center gap-3">
+	<Link href="/" className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition-opacity">
           <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 flex-shrink-0">
             <Sparkles size={18} className="text-white" />
           </div>
@@ -61,7 +62,8 @@ export default function ReportsSidebar({
             <h1 className="text-base font-black tracking-tight text-white leading-none">DataAgent X</h1>
             <p className="text-[10px] text-slate-500 mt-0.5 font-medium">AI Commerce Intelligence</p>
           </div>
-        </div>
+        </Link>
+
       </div>
 
       {/* ── STATUS BADGES ── */}
