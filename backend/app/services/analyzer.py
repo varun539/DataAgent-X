@@ -442,8 +442,10 @@ async def analyze_dataframe(
         product_breakdown: list[dict] = []
         product_col = next((
             c for c in [
-                "product_category", "product",
-                "product_name", "item", "Product"
+               "product_category", "category", "product_type",
+                "product", "product_name", "Product Title", "title",
+                "item", "item_name", "Lineitem name", "lineitem_name",
+                "line_item_names", "Product", "sku"
             ]
             if c in orig_df.columns
         ), None)
@@ -495,7 +497,7 @@ async def analyze_dataframe(
                     )
                     for _, row in vips.iterrows():
                         customer_segments["loyal"].append({
-                            "id":          str(row["customer_id"]),
+                            "id":          str(int(row["customer_id"])) if str(row["customer_id"]).replace(".0","").isdigit() else str(row["customer_id"]),
                             "total_spend": float(row["total_spend"]),
                             "orders":      int(row["orders"]),
                             "vip_score":   float(row.get("vip_score", 0)),
@@ -570,7 +572,7 @@ async def analyze_dataframe(
                     )
                     for item in high_risk_customers[:5]:
                         customer_segments["risky"].append({
-                            "id":           str(item.get("customer_id", "Customer")),
+                            "id":           (lambda v: str(int(v)) if str(v).replace(".0","").isdigit() else str(v))(item.get("customer_id", "Customer")),
                             "score":        float(item.get("churn_risk", 0)),
                             "reason":       str(item.get("reason", "Declining purchase frequency")),
                             "inactive_days":int(item.get("recency", 0) or 0),
