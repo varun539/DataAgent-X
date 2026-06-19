@@ -499,6 +499,10 @@ async def get_report(report_id: str):
 # USAGE / PLAN
 # ─────────────────────────────────────────────
 
+# ─────────────────────────────────────────────
+# USAGE / PLAN
+# ─────────────────────────────────────────────
+
 @router.get("/usage/{user_id}")
 async def get_usage(user_id: str):
     from app.routers.billing import _is_in_trial, _get_trial_days_left
@@ -515,13 +519,13 @@ async def get_usage(user_id: str):
         rows = resp.data or []
 
         if not rows:
-            # Brand new user, no row yet → full trial
+            # Brand new user, no row yet → full trial 
             return {
                 "user_id":         user_id,
                 "plan":            "trial",
                 "analyses_used":   0,
-                "analyses_limit":  3,
-                "plan_features":   _get_plan_features("free"),
+                "analyses_limit":  999999,
+                "plan_features":   _get_plan_features("trial"),
                 "trial":           True,
                 "trial_days_left": 7,
                 "trial_expired":   False,
@@ -549,7 +553,8 @@ async def get_usage(user_id: str):
 
         return {
             "user_id":         user_id,
-          "plan":            plan,
+
+             "plan":            plan,
             "analyses_used":   row.get("analyses_used", 0),
             "analyses_limit":  row.get("analyses_limit", 3),
             "plan_features":   _get_plan_features(plan),
@@ -569,6 +574,7 @@ async def get_usage(user_id: str):
             "trial":           False,
             "trial_days_left": 0,
             "trial_expired":   False,
+
 
 }
 
