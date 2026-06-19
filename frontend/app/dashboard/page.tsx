@@ -334,7 +334,8 @@ function EmptyState({ onConnect, onFileSelect, hasStore }: {
           onClick={onConnect}
           className="flex items-center gap-2 px-6 py-3 bg-white text-black font-black rounded-xl hover:scale-105 transition-transform text-sm"
         >
-          <Store size={16} /> Connect Shopify
+         
+          <Store size={16} /> Connect Shopify <span className="text-[9px] bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded ml-1">COMING SOON</span>
         </button>
         <label className="flex items-center gap-2 px-6 py-3 bg-white/5 border border-white/10 text-slate-300 font-bold rounded-xl hover:bg-white/8 transition-colors cursor-pointer text-sm">
           <UploadCloud size={16} /> Upload CSV
@@ -757,10 +758,13 @@ useEffect(() => {
                 </button>
               </div>
             )}        
-            {/* Shopify connect bar */}
-            <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
+            {/* Shopify connect bar */} 
+    	    <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <Store size={13} className="text-slate-500 flex-shrink-0" />
+              <span className="text-[9px] bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">SOON</span>
               <input
+
+
                 type="text"
                 value={shopDomain}
                 onChange={e => setShopDomain(e.target.value)}
