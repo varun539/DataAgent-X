@@ -1056,11 +1056,12 @@ useEffect(() => {
               <ComparePanel current={selectedReport} previous={comparisonReport}  currency={currency} />
               {/* 8. AI Copilot */}
               <AICopilot
+                key={selectedReport?.session_id}
                 report={selectedReport}
                 plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}
                 onUpgradeClick={() => setShowUpgrade(true)}
-              />
+              />	
             </motion.div>
           )}
         </div>
