@@ -54,11 +54,11 @@ def _clean_order(raw: dict[str, Any], include_customer: bool) -> dict[str, Any] 
             "fulfillment_status": raw.get("fulfillment_status"),
             "currency": raw.get("currency"),
             "item_count": len(line_items),
-            "line_item_names": [
+	    "line_item_names": ", ".join(
                 str(item.get("title") or item.get("name") or "")
                 for item in line_items
                 if isinstance(item, dict)
-            ],
+            ),
         }
 
         if include_customer:
@@ -168,9 +168,9 @@ def fetch_shopify_orders(
 
                 response.raise_for_status()
                 retry_count = 0
-
             except requests.exceptions.RequestException as exc:
-                logger.error("Request failed for %s: %s", shop, exc)
+                req_id = response.headers.get("X-Request-Id", "N/A") if response is not None else "N/A"
+                logger.error("Request failed for %s: %s | x-request-id=%s", shop, exc, req_id)
                 break
 
             payload = response.json()
