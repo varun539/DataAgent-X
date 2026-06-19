@@ -74,6 +74,7 @@ def build_weekly_html(
       <td width="31%" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:14px;padding:16px;text-align:center;">
         <p style="margin:0;font-size:10px;color:#64748b;text-transform:uppercase;font-weight:700;">At Risk</p>
         <p style="margin:6px 0 0;font-size:20px;font-weight:800;color:#ef4444;">{high_risk_customers}</p>
+        <p style="margin:2px 0 0;font-size:9px;color:#475569;">top 5 in dashboard</p>
       </td>
     </tr>
     </table>

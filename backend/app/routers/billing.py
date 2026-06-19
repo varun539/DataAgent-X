@@ -67,6 +67,33 @@ def _supabase():
     return create_client(url, key)
 
 
+@router.post("/init-user")
+async def init_user(request: Request):
+    body = await request.json()
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id required")
+
+    supabase = _supabase()
+    existing = supabase.table("usage").select("user_id").eq("user_id", user_id).limit(1).execute()
+    if existing.data:
+        return {"success": True, "already_exists": True}
+
+    now = datetime.now(timezone.utc).isoformat()
+    supabase.table("usage").insert({
+        "user_id": user_id,
+        "plan": "trial",
+        "analyses_used": 0,
+        "analyses_limit": 999999,
+        "trial_start": now,
+        "created_at": now,
+    }).execute()
+    logger.info("✅ Initialized usage row for new user: %s", user_id)
+    return {"success": True, "already_exists": False}
+
+
+
+
 def _is_in_trial(created_at: str | None) -> bool:
     """Check if user is within 7-day trial period."""
     if not created_at:

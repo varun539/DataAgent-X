@@ -5,7 +5,7 @@ Thin HTTP wrapper around app.services.analyzer
 Features:
 - CSV upload + ML analysis
 - Plan feature gating
-- Usage limits
+PLAN_FEATURES- Usage limits
 - Instant churn alert after upload
 - Report comparison (Won Back / Still At Risk / Newly Flagged)
 - Identifier type detection (id / email / name)
@@ -32,13 +32,19 @@ logger  = logging.getLogger("dataagentx.analyze")
 
 MAX_FILE_SIZE = 25 * 1024 * 1024  # 25MB
 MIN_ROWS      = 30
-
 PLAN_FEATURES = {
     "free": {
         "ai_copilot":    False,
         "vip_customers": False,
         "money_leaks":   False,
         "pdf_export":    False,
+        "shopify_sync":  False,
+    },
+    "trial": {
+        "ai_copilot":    True,
+        "vip_customers": True,
+        "money_leaks":   True,
+        "pdf_export":    True,
         "shopify_sync":  False,
     },
     "starter": {
@@ -56,8 +62,6 @@ PLAN_FEATURES = {
         "shopify_sync":  True,
     },
 }
-
-
 # ─────────────────────────────────────────────
 # HELPERS
 # ─────────────────────────────────────────────
@@ -243,7 +247,7 @@ async def _send_instant_churn_alert(
     Only for Starter + Pro users.
     Only if high risk customers detected.
     """
-    if plan not in ("starter", "pro"):
+    if plan not in ("trial","starter", "pro"):
         return
 
     try:
@@ -388,7 +392,7 @@ async def analyze_csv(
 
     # ── Compare with previous report ─────────
     # Tags customers: won_back / still_at_risk / newly_at_risk
-    if user_id != "anonymous" and plan in ("starter", "pro"):
+    if user_id != "anonymous" and plan in ("trial", "starter", "pro"):
         try:
             supabase = get_supabase_admin()
             result = await _compare_with_previous(user_id, result, supabase)
@@ -397,7 +401,8 @@ async def analyze_csv(
 
     # ── Instant churn alert ──────────────────
     # Fire and forget — doesn't block response
-    if user_id != "anonymous" and plan in ("starter", "pro"):
+    if user_id != "anonymous" and plan in ("trial", "starter", "pro"):
+
         try:
             import asyncio
             asyncio.create_task(
@@ -486,7 +491,9 @@ async def get_report(report_id: str):
         raise HTTPException(
             status_code=500, detail=f"Failed to fetch report: {exc}"
         )
-
+# ─────────────────────────────────────────────
+# USAGE / PLAN
+# ─────────────────────────────────────────────
 
 # ─────────────────────────────────────────────
 # USAGE / PLAN
@@ -494,6 +501,8 @@ async def get_report(report_id: str):
 
 @router.get("/usage/{user_id}")
 async def get_usage(user_id: str):
+    from app.routers.billing import _is_in_trial, _get_trial_days_left
+
     try:
         supabase = get_supabase_admin()
         resp = (
@@ -504,29 +513,62 @@ async def get_usage(user_id: str):
             .execute()
         )
         rows = resp.data or []
+
         if not rows:
+            # Brand new user, no row yet → full trial
             return {
-                "user_id":        user_id,
-                "plan":           "free",
-                "analyses_used":  0,
-                "analyses_limit": 3,
-                "plan_features":  _get_plan_features("free"),
+                "user_id":         user_id,
+                "plan":            "trial",
+                "analyses_used":   0,
+                "analyses_limit":  3,
+                "plan_features":   _get_plan_features("free"),
+                "trial":           True,
+                "trial_days_left": 7,
+                "trial_expired":   False,
             }
-        row  = rows[0]
-        plan = row.get("plan", "free")
+
+        row         = rows[0]
+        plan        = row.get("plan", "free")
+        trial_start = row.get("trial_start") or row.get("created_at")
+
+        # Already paid → never in trial, regardless of dates
+        if plan in ("starter", "pro"):
+            return {
+                "user_id":         user_id,
+                "plan":            plan,
+                "analyses_used":   row.get("analyses_used", 0),
+                "analyses_limit":  row.get("analyses_limit", 3),
+                "plan_features":   _get_plan_features(plan),
+                "trial":           False,
+                "trial_days_left": 0,
+                "trial_expired":   False,
+            }
+
+        in_trial  = _is_in_trial(trial_start)
+        days_left = _get_trial_days_left(trial_start) if in_trial else 0
+
         return {
-            "user_id":        user_id,
-            "plan":           plan,
-            "analyses_used":  row.get("analyses_used", 0),
-            "analyses_limit": row.get("analyses_limit", 3),
-            "plan_features":  _get_plan_features(plan),
+            "user_id":         user_id,
+          "plan":            plan,
+            "analyses_used":   row.get("analyses_used", 0),
+            "analyses_limit":  row.get("analyses_limit", 3),
+            "plan_features":   _get_plan_features(plan),
+            "trial":           in_trial,
+            "trial_days_left": days_left,
+            "trial_expired":   (not in_trial) and plan == "free",
         }
+
     except Exception as exc:
         logger.warning("Usage fetch failed: %s", exc)
         return {
-            "user_id":        user_id,
-            "plan":           "free",
-            "analyses_used":  0,
-            "analyses_limit": 3,
-            "plan_features":  _get_plan_features("free"),
-        }
+            "user_id":         user_id,
+            "plan":            "free",
+            "analyses_used":   0,
+            "analyses_limit":  3,
+            "plan_features":   _get_plan_features("free"),
+            "trial":           False,
+            "trial_days_left": 0,
+            "trial_expired":   False,
+
+}
+

@@ -341,7 +341,7 @@ async def analyze_dataframe(
     # ── Snapshot original before ANY mutation ──
     df_raw  = _normalize_columns(df_raw)
     orig_df = df_raw.copy()
-
+    logger.warning("DEBUG: orig_df columns = %s", list(orig_df.columns))
     try:
         # ── 1. Validation ─────────────────────────
         if len(df_raw) < MIN_ROWS:
@@ -475,7 +475,7 @@ async def analyze_dataframe(
                 )
             except Exception as e:
                 logger.warning("Product breakdown failed: %s", e)
-
+        logger.warning("DEBUG: has_customer=%s has_date=%s rev_col=%s", has_customer, has_date, rev_col)
         if has_customer and has_date:
             try:
                 # VIP — only when real revenue exists
@@ -499,7 +499,8 @@ async def analyze_dataframe(
                             "total_spend": float(row["total_spend"]),
                             "orders":      int(row["orders"]),
                             "vip_score":   float(row.get("vip_score", 0)),
-                        }) 
+                        })
+                        logger.warning("DEBUG: VIP loop ran, loyal count = %d", len(customer_segments["loyal"])) 
                # Churn model
                 customer_df = build_customer_features(orig_df)
                 if customer_df.empty:

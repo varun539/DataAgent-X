@@ -420,6 +420,14 @@ export default function Dashboard() {
   const loadDashboard = async (uid: string) => {
     if (!uid) return;
     setLoading(true);
+
+    // ── Ensure usage row exists (trial starts at first dashboard load) ──
+    fetch(`${API_BASE}/billing/init-user`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_id: uid }),
+    }).catch(() => {});
+
     try {
       const [reps, storeRes] = await Promise.all([
         _fetchReports(uid),
