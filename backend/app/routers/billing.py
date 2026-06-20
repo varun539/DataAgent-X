@@ -18,7 +18,7 @@ import logging
 import os
 from datetime import datetime, timezone, timedelta
 from typing import Any
-
+import math
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -132,9 +132,12 @@ def _get_trial_days_left(created_at: str | None) -> int:
             signup_date = signup_date.replace(tzinfo=timezone.utc)
 
         trial_end = signup_date + timedelta(days=TRIAL_DAYS)
-        now       = datetime.now(timezone.utc)
-        remaining = (trial_end - now).days
+
+        now  = datetime.now(timezone.utc)
+        remaining_seconds = (trial_end - now).total_seconds()
+        remaining = math.ceil(remaining_seconds / 86400)
         return max(0, remaining)
+
     except Exception:
         return 0
 
