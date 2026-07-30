@@ -448,13 +448,33 @@ export default function LandingPage() {
       </main>
 
       <footer className="px-6 md:px-8 pb-10 text-center text-xs text-slate-600">
-        © {new Date().getFullYear()} DataAgent X · Built for store owners ·{" "}
-        <Link href="/privacy" className="hover:text-slate-400 transition-colors">Privacy</Link>
-        {" · "}
-        <Link href="/terms" className="hover:text-slate-400 transition-colors">Terms</Link>
-        {" · "}
-        <a href="mailto:hello@dataagentx.app" className="hover:text-slate-400 transition-colors">Contact</a>
-      </footer>
+    © {new Date().getFullYear()} DataAgent X · Built for store owners ·{" "}
+
+    <Link href="/privacy" className="hover:text-slate-400 transition-colors">
+      Privacy
+    </Link>
+
+    {" · "}
+
+    <Link href="/terms" className="hover:text-slate-400 transition-colors">
+      Terms
+    </Link>
+
+    {" · "}
+
+    <Link href="/press" className="hover:text-slate-400 transition-colors">
+      Press
+    </Link>
+
+    {" · "}
+
+    <Link
+  href="/contact"
+  className="hover:text-slate-400 transition-colors"
+>
+  Contact
+  </Link>
+  </footer>
     </div>
   );
 }
