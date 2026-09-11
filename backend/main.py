@@ -23,11 +23,13 @@ from app.routers.upload import router as upload_router
 from app.routers.export import router as export_router
 from app.routers.billing import router as billing_router
 from app.cron.scheduler import start_scheduler, stop_scheduler
+from app.routers.referrals import router as referrals_router
 
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+
 
 load_dotenv()
 
@@ -157,3 +159,8 @@ app.include_router(alerts_router,   prefix="/alerts",   tags=["Alerts"])
 app.include_router(shopify_router,  prefix="/shopify",  tags=["Shopify"])
 app.include_router(export_router,   prefix="/export",   tags=["Export"])
 app.include_router(billing_router,  prefix="/billing",  tags=["Billing"])
+app.include_router(
+    referrals_router,
+    prefix="/referrals",
+    tags=["Referrals"],
+)
