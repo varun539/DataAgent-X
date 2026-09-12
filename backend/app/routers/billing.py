@@ -494,9 +494,10 @@ async def _create_referral_commission(
             )
             return
 
-        # If Lemon Squeezy sends a non-USD currency, the amount is still
-        # recorded with its actual currency. Commission is calculated from
-        # that amount.
+        # Lemon Squeezy sends monetary amounts in the currency's
+        # smallest unit (for USD, cents). Convert to major units.
+        payment_amount = round(payment_amount / 100, 2)
+
         commission_amount = round(
             payment_amount * commission_percentage / 100,
             2,
