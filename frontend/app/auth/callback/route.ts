@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 
 const API_URL =
@@ -9,12 +10,14 @@ export async function GET(request: Request) {
   const origin = requestUrl.origin;
 
   const code = requestUrl.searchParams.get("code");
+
   const referralCode =
     requestUrl.searchParams.get("ref")?.trim().toUpperCase() || "";
 
-  // If Supabase did not return an auth code, send the user back to login.
   if (!code) {
-    return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
+    return NextResponse.redirect(
+      `${origin}/login?error=auth_callback_failed`
+    );
   }
 
   const response = NextResponse.redirect(`${origin}/dashboard`);
@@ -24,52 +27,58 @@ export async function GET(request: Request) {
 
   if (!supabaseUrl || !supabaseAnonKey) {
     console.error("Missing Supabase frontend environment variables");
+
     return NextResponse.redirect(
       `${origin}/login?error=configuration_error`
     );
   }
+
+  const cookieStore = await cookies();
 
   const supabase = createServerClient(
     supabaseUrl,
     supabaseAnonKey,
     {
       cookies: {
-        get(name: string) {
-          return request.headers
-            .get("cookie")
-            ?.split("; ")
-            .find((cookie) => cookie.startsWith(`${name}=`))
-            ?.split("=")
-            .slice(1)
-            .join("=");
+        getAll() {
+          return cookieStore.getAll();
         },
 
-        set(name: string, value: string, options: CookieOptions) {
-          response.cookies.set({
-            name,
-            value,
-            ...options,
-          });
-        },
-
-        remove(name: string, options: CookieOptions) {
-          response.cookies.set({
-            name,
-            value: "",
-            ...options,
-          });
+        setAll(
+          cookiesToSet: {
+            name: string;
+            value: string;
+            options: CookieOptions;
+          }[]
+        ) {
+          try {
+            cookiesToSet.forEach(
+              ({ name, value, options }) => {
+                response.cookies.set({
+                  name,
+                  value,
+                  ...options,
+                });
+              }
+            );
+          } catch (error) {
+            console.error(
+              "Failed to set Supabase auth cookies:",
+              error
+            );
+          }
         },
       },
     }
   );
 
   try {
-    // Exchange the OAuth/email callback code for a real Supabase session.
     const { data, error } =
       await supabase.auth.exchangeCodeForSession(code);
 
     if (error || !data.session) {
       console.error("Auth code exchange failed:", error);
+
       return NextResponse.redirect(
         `${origin}/login?error=auth_callback_failed`
       );
@@ -77,8 +86,10 @@ export async function GET(request: Request) {
 
     const user = data.session.user;
 
-    // Referral attribution is best-effort.
-    // Authentication should still succeed even if referral attribution fails.
+    console.log(
+      `Supabase authentication successful for user: ${user.id}`
+    );
+
     if (referralCode) {
       try {
         const referralResponse = await fetch(
@@ -98,6 +109,7 @@ export async function GET(request: Request) {
 
         if (!referralResponse.ok) {
           const errorText = await referralResponse.text();
+
           console.error(
             "Referral attribution failed:",
             referralResponse.status,
@@ -108,14 +120,17 @@ export async function GET(request: Request) {
             `Referral attributed: ${referralCode} -> ${user.id}`
           );
         }
-      } catch (err) {
-        console.error("Referral attribution request failed:", err);
+      } catch (error) {
+        console.error(
+          "Referral attribution request failed:",
+          error
+        );
       }
     }
 
     return response;
-  } catch (err) {
-    console.error("Auth callback failed:", err);
+  } catch (error) {
+    console.error("Auth callback failed:", error);
 
     return NextResponse.redirect(
       `${origin}/login?error=auth_callback_failed`
