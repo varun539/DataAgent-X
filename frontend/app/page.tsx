@@ -44,9 +44,21 @@ export default function LandingPage() {
   const [showUpgrade,  setShowUpgrade]  = useState(false);
   const [userId,       setUserId]       = useState("");
   const [userEmail,    setUserEmail]    = useState("");
-
+  
   useEffect(() => {
+    // Capture referral code using first-touch attribution.
+    // Never overwrite an existing referral code.
+    const params = new URLSearchParams(window.location.search);
+    const referralCode = params.get("ref")?.trim().toUpperCase();
+
+    if (referralCode && !localStorage.getItem("dax_referral_code")) {
+      localStorage.setItem("dax_referral_code", referralCode);
+    }
+
     supabase.auth.getSession().then(({ data }) => {
+
+
+
       setIsLoggedIn(!!data.session);
       setUserId(data.session?.user.id || "");
       setUserEmail(data.session?.user.email || "");
