@@ -335,6 +335,292 @@ async def create_checkout(request: Request):
         raise HTTPException(500, f"Lemon Squeezy API error: {exc}")
 
 
+async def _create_referral_commission(
+    sb,
+    *,
+    user_id: str,
+    plan: str,
+    event: dict[str, Any],
+    event_name: str,
+) -> None:
+    """
+    Create a commission for a successful Lemon Squeezy subscription payment.
+
+    Rules:
+    - 30% commission by default, using the partner's configured percentage.
+    - Commission is valid only while the referral is eligible.
+    - First successful payment converts the referral and starts the
+      12-month commission eligibility window.
+    - Duplicate webhook deliveries are ignored using provider_event_id.
+    """
+    if not user_id or plan not in PLAN_CONFIG:
+        return
+
+    try:
+        referral_response = (
+            sb.table("referrals")
+            .select("*")
+            .eq("referred_user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+
+        referrals = referral_response.data or []
+
+        if not referrals:
+            logger.info(
+                "No referral found for paying user=%s; no commission",
+                user_id,
+            )
+            return
+
+        referral = referrals[0]
+
+        partner_id = referral.get("partner_id")
+        referral_id = referral.get("id")
+
+        if not partner_id or not referral_id:
+            logger.warning(
+                "Referral is missing partner_id/referral_id for user=%s",
+                user_id,
+            )
+            return
+
+        # Only active partners can receive new commissions.
+        partner_response = (
+            sb.table("partners")
+            .select("id, commission_percentage, commission_duration_months, status")
+            .eq("id", partner_id)
+            .limit(1)
+            .execute()
+        )
+
+        partners = partner_response.data or []
+
+        if not partners:
+            logger.warning(
+                "Partner %s not found for referral %s",
+                partner_id,
+                referral_id,
+            )
+            return
+
+        partner = partners[0]
+
+        if partner.get("status") != "active":
+            logger.info(
+                "Partner %s is not active; no commission",
+                partner_id,
+            )
+            return
+
+        commission_percentage = float(
+            partner.get("commission_percentage") or 30
+        )
+
+        commission_duration_months = int(
+            partner.get("commission_duration_months") or 12
+        )
+
+        # Lemon Squeezy payment webhooks identify the payment/invoice
+        # through data.id. We combine it with the event name so that
+        # different events for the same invoice remain distinguishable.
+        data = event.get("data") or {}
+        payment_id = str(data.get("id") or "")
+
+        provider_event_id = (
+            f"{event_name}:{payment_id}"
+            if payment_id
+            else ""
+        )
+
+        if not provider_event_id:
+            logger.warning(
+                "Missing Lemon Squeezy payment/invoice ID; "
+                "cannot safely create commission"
+            )
+            return
+
+        # Idempotency check before creating anything.
+        existing_response = (
+            sb.table("commissions")
+            .select("id")
+            .eq("provider_event_id", provider_event_id)
+            .limit(1)
+            .execute()
+        )
+
+        if existing_response.data:
+            logger.info(
+                "Commission already exists for provider event %s",
+                provider_event_id,
+            )
+            return
+
+        attributes = data.get("attributes") or {}
+
+        # Subscription payment invoice payloads contain the amount and
+        # currency in the invoice data. Prefer USD amount when available;
+        # otherwise use the invoice currency amount.
+        currency = str(
+            attributes.get("currency") or "USD"
+        ).upper()
+
+        payment_amount = (
+            attributes.get("subtotal")
+            or attributes.get("total")
+            or attributes.get("subtotal_usd")
+            or attributes.get("total_usd")
+        )
+
+        if payment_amount is None:
+            logger.error(
+                "Lemon Squeezy payment amount missing; "
+                "commission not created: user=%s event=%s",
+                user_id,
+                provider_event_id,
+            )
+            return
+
+        try:
+            payment_amount = float(payment_amount)
+        except (TypeError, ValueError):
+            logger.error(
+                "Invalid Lemon Squeezy payment amount=%r; "
+                "commission not created: user=%s event=%s",
+                payment_amount,
+                user_id,
+                provider_event_id,
+            )
+            return
+
+        # If Lemon Squeezy sends a non-USD currency, the amount is still
+        # recorded with its actual currency. Commission is calculated from
+        # that amount.
+        commission_amount = round(
+            payment_amount * commission_percentage / 100,
+            2,
+        )
+
+        # Check eligibility.
+        now = datetime.now(timezone.utc)
+
+        eligibility_until_raw = referral.get(
+            "commission_eligible_until"
+        )
+
+        if eligibility_until_raw:
+            if isinstance(eligibility_until_raw, str):
+                eligibility_until = datetime.fromisoformat(
+                    eligibility_until_raw.replace("Z", "+00:00")
+                )
+            else:
+                eligibility_until = eligibility_until_raw
+
+            if eligibility_until.tzinfo is None:
+                eligibility_until = eligibility_until.replace(
+                    tzinfo=timezone.utc
+                )
+
+            if now > eligibility_until:
+                logger.info(
+                    "Referral commission window expired: referral=%s",
+                    referral_id,
+                )
+                return
+
+        # First successful payment:
+        # establish the 12-month commission eligibility window.
+        update_referral: dict[str, Any] = {}
+
+        if not referral.get("converted_at"):
+            update_referral["converted_at"] = now.isoformat()
+
+            # Add months safely without introducing another dependency.
+            # 12 months is the current default, but partner-specific
+            # durations are respected.
+            month = now.month - 1 + commission_duration_months
+            year = now.year + month // 12
+            month = month % 12 + 1
+
+            # Clamp the day to the last valid day of the target month.
+            import calendar
+
+            day = min(
+                now.day,
+                calendar.monthrange(year, month)[1],
+            )
+
+            eligibility_until = now.replace(
+                year=year,
+                month=month,
+                day=day,
+            )
+
+            update_referral["commission_eligible_until"] = (
+                eligibility_until.isoformat()
+            )
+
+        if referral.get("status") != "converted":
+            update_referral["status"] = "converted"
+
+        if update_referral:
+            sb.table("referrals").update(
+                update_referral
+            ).eq("id", referral_id).execute()
+
+        subscription_id = str(
+            attributes.get("subscription_id") or ""
+        )
+
+        commission_row = {
+            "partner_id": partner_id,
+            "referred_user_id": user_id,
+            "referral_id": referral_id,
+            "subscription_id": subscription_id or None,
+            "payment_id": payment_id,
+            "provider_event_id": provider_event_id,
+            "amount": commission_amount,
+            "commission_percentage": commission_percentage,
+            "currency": currency,
+            "status": "pending",
+            "earned_at": now.isoformat(),
+        }
+
+        try:
+            sb.table("commissions").insert(
+                commission_row
+            ).execute()
+        except Exception as insert_error:
+            # The DB unique index protects us if Lemon Squeezy sends
+            # the same event concurrently.
+            if "duplicate" in str(insert_error).lower() or "unique" in str(insert_error).lower():
+                logger.info(
+                    "Duplicate commission prevented for %s",
+                    provider_event_id,
+                )
+                return
+            raise
+
+        logger.info(
+            "💰 Commission created: partner=%s user=%s amount=%s %s "
+            "percentage=%s event=%s",
+            partner_id,
+            user_id,
+            commission_amount,
+            currency,
+            commission_percentage,
+            provider_event_id,
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to create referral commission for user=%s",
+            user_id,
+        )
+        raise
+
+
 # ─────────────────────────────────────────────
 # WEBHOOK
 # ─────────────────────────────────────────────
@@ -345,16 +631,24 @@ async def lemonsqueezy_webhook(request: Request):
     payload        = await request.body()
     sig_header     = request.headers.get("X-Signature", "")
 
-    # Verify signature
-    if webhook_secret:
-        calculated = hmac.new(
-            webhook_secret.encode("utf-8"),
-            payload,
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(calculated, sig_header):
-            logger.warning("Invalid LS webhook signature")
-            raise HTTPException(400, "Invalid signature")
+    # Verify signature — fail closed in production.
+    if not webhook_secret:
+        logger.error("LEMONSQUEEZY_WEBHOOK_SECRET is not configured")
+        raise HTTPException(500, "Webhook security is not configured")
+
+    if not sig_header:
+        logger.warning("Missing LS webhook signature")
+        raise HTTPException(400, "Missing signature")
+
+    calculated = hmac.new(
+        webhook_secret.encode("utf-8"),
+        payload,
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(calculated, sig_header):
+        logger.warning("Invalid LS webhook signature")
+        raise HTTPException(400, "Invalid signature")
 
     try:
         event = json.loads(payload)
@@ -369,6 +663,17 @@ async def lemonsqueezy_webhook(request: Request):
     logger.info("LS webhook: %s user=%s plan=%s", event_name, user_id, plan)
 
     sb = _supabase()
+
+    # Successful subscription payment → create referral commission.
+    # This runs before the existing usage upgrade logic.
+    if event_name == "subscription_payment_success":
+        await _create_referral_commission(
+            sb,
+            user_id=user_id,
+            plan=plan,
+            event=event,
+            event_name=event_name,
+        )
 
     # Payment success → upgrade user to paid plan
     if event_name in (
