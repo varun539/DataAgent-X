@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -409,9 +410,7 @@ export default function PartnerDashboard() {
         .reduce(
           (total, commission) =>
             total +
-            Number(commission.amount || 0) *
-              (Number(commission.commission_percentage || 0) /
-                100),
+            Number(commission.amount || 0),
           0,
         ),
     [commissions],
@@ -425,9 +424,7 @@ export default function PartnerDashboard() {
         .reduce(
           (total, commission) =>
             total +
-            Number(commission.amount || 0) *
-              (Number(commission.commission_percentage || 0) /
-                100),
+            Number(commission.amount || 0),
           0,
         ),
     [commissions],
@@ -441,9 +438,7 @@ export default function PartnerDashboard() {
         .reduce(
           (total, commission) =>
             total +
-            Number(commission.amount || 0) *
-              (Number(commission.commission_percentage || 0) /
-                100),
+            Number(commission.amount || 0),
           0,
         ),
     [commissions],
@@ -1045,14 +1040,7 @@ export default function PartnerDashboard() {
                     {commissions.slice(0, 10).map(
                       (commission) => {
                         const commissionValue =
-                          Number(
-                            commission.amount || 0,
-                          ) *
-                          (Number(
-                            commission.commission_percentage ||
-                              0,
-                          ) /
-                            100);
+                          Number(commission.amount || 0);
 
                         const statusColor =
                           commission.status ===
