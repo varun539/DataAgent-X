@@ -622,6 +622,107 @@ async def _create_referral_commission(
         raise
 
 
+async def _reverse_referral_commission(
+    sb,
+    *,
+    event: dict[str, Any],
+    event_name: str,
+) -> None:
+    """
+    Reverse the referral commission associated with a refunded
+    Lemon Squeezy subscription invoice.
+
+    Full refunds reverse the existing commission without deleting it.
+    Repeated refund webhooks are safe because an already-reversed
+    commission is left unchanged.
+    """
+    if event_name != "subscription_payment_refunded":
+        return
+
+    try:
+        data = event.get("data") or {}
+        payment_id = str(data.get("id") or "")
+
+        if not payment_id:
+            logger.warning(
+                "Refund webhook missing subscription invoice ID; "
+                "cannot reverse commission"
+            )
+            return
+
+        attributes = data.get("attributes") or {}
+
+        refund_status = str(
+            attributes.get("status") or ""
+        ).lower()
+
+        refunded = attributes.get("refunded") is True
+
+        # We only reverse a commission for a full refund.
+        # Lemon Squeezy represents partial refunds separately.
+        if refund_status != "refunded" and not refunded:
+            logger.info(
+                "Refund event is not a full refund; "
+                "no commission reversal: payment=%s status=%s",
+                payment_id,
+                refund_status,
+            )
+            return
+
+        commission_response = (
+            sb.table("commissions")
+            .select("id,amount,status,payment_id,reversed_at")
+            .eq("payment_id", payment_id)
+            .limit(1)
+            .execute()
+        )
+
+        commissions = commission_response.data or []
+
+        if not commissions:
+            logger.info(
+                "No referral commission found for refunded payment=%s",
+                payment_id,
+            )
+            return
+
+        commission = commissions[0]
+
+        if commission.get("status") == "reversed":
+            logger.info(
+                "Commission already reversed: payment=%s commission=%s",
+                payment_id,
+                commission.get("id"),
+            )
+            return
+
+        now = datetime.now(timezone.utc)
+
+        (
+            sb.table("commissions")
+            .update({
+                "status": "reversed",
+                "reversed_at": now.isoformat(),
+            })
+            .eq("id", commission["id"])
+            .execute()
+        )
+
+        logger.info(
+            "↩️ Commission reversed: commission=%s payment=%s amount=%s",
+            commission.get("id"),
+            payment_id,
+            commission.get("amount"),
+        )
+
+    except Exception:
+        logger.exception(
+            "Failed to reverse referral commission for payment=%s",
+            event.get("data", {}).get("id"),
+        )
+        raise
+
+
 # ─────────────────────────────────────────────
 # WEBHOOK
 # ─────────────────────────────────────────────
@@ -672,6 +773,14 @@ async def lemonsqueezy_webhook(request: Request):
             sb,
             user_id=user_id,
             plan=plan,
+            event=event,
+            event_name=event_name,
+        )
+
+    # Refunded subscription payment → reverse the existing commission.
+    if event_name == "subscription_payment_refunded":
+        await _reverse_referral_commission(
+            sb,
             event=event,
             event_name=event_name,
         )
