@@ -816,6 +816,7 @@ async def lemonsqueezy_webhook(request: Request):
                 logger.exception("Failed to upgrade user %s", user_id)
 
     # Subscription cancelled/expired → downgrade to free
+    # and stop future referral commissions.
     elif event_name in ("subscription_cancelled", "subscription_expired"):
         if user_id:
             try:
@@ -827,6 +828,82 @@ async def lemonsqueezy_webhook(request: Request):
                 logger.info("Downgraded to free: user=%s", user_id)
             except Exception:
                 logger.exception("Failed to downgrade user %s", user_id)
+
+            # Stop future referral commissions while preserving
+            # all historical commission records.
+            try:
+                now = datetime.now(timezone.utc)
+
+                referral_response = (
+                    sb.table("referrals")
+                    .select("id, commission_eligible_until")
+                    .eq("referred_user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+
+                referrals = referral_response.data or []
+
+                if referrals:
+                    referral = referrals[0]
+                    eligibility_until_raw = referral.get(
+                        "commission_eligible_until"
+                    )
+
+                    if eligibility_until_raw:
+                        if isinstance(eligibility_until_raw, str):
+                            eligibility_until = datetime.fromisoformat(
+                                eligibility_until_raw.replace("Z", "+00:00")
+                            )
+                        else:
+                            eligibility_until = eligibility_until_raw
+
+                        if eligibility_until.tzinfo is None:
+                            eligibility_until = eligibility_until.replace(
+                                tzinfo=timezone.utc
+                            )
+
+                        # Only shorten an active commission window.
+                        # Historical commission rows remain unchanged.
+                        if now < eligibility_until:
+                            sb.table("referrals").update({
+                                "commission_eligible_until": now.isoformat(),
+                            }).eq(
+                                "id",
+                                referral["id"],
+                            ).execute()
+
+                            logger.info(
+                                "Referral commissions stopped: "
+                                "user=%s referral=%s",
+                                user_id,
+                                referral["id"],
+                            )
+                        else:
+                            logger.info(
+                                "Referral commission window already expired: "
+                                "user=%s referral=%s",
+                                user_id,
+                                referral["id"],
+                            )
+                    else:
+                        logger.info(
+                            "No active commission window to stop: "
+                            "user=%s referral=%s",
+                            user_id,
+                            referral["id"],
+                        )
+                else:
+                    logger.info(
+                        "No referral found to stop commissions: user=%s",
+                        user_id,
+                    )
+
+            except Exception:
+                logger.exception(
+                    "Failed to stop referral commissions for user=%s",
+                    user_id,
+                )
 
     return JSONResponse({"received": True})
 
