@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from app.core.auth import get_current_user_id, require_admin
 from app.core.supabase import get_supabase_admin
 
+
 logger = logging.getLogger("dataagentx.referrals")
 
 router = APIRouter()
@@ -110,6 +111,48 @@ def _find_partner_by_code(
     rows = result.data or []
 
     return rows[0] if rows else None
+
+
+def _get_partner_for_user(
+    user_id: str,
+) -> dict[str, Any]:
+    """
+    Find the partner account belonging to the authenticated
+    Supabase user.
+
+    IMPORTANT:
+    The user_id comes from the verified Supabase access token.
+    It is never accepted from the frontend request body.
+    """
+
+    sb = get_supabase_admin()
+
+    result = (
+        sb
+        .table("partners")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+
+    rows = result.data or []
+
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail="Partner account not found",
+        )
+
+    partner = rows[0]
+
+    if partner.get("status") != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="Partner account is inactive",
+        )
+
+    return partner
 
 
 # ============================================================
@@ -299,6 +342,195 @@ async def attribute_referral(
 
 
 # ============================================================
+# PARTNER PORTAL — GET CURRENT PARTNER
+# ============================================================
+
+@router.get("/partner/me")
+async def get_partner_me(
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    Return the partner account belonging to the
+    authenticated Supabase user.
+
+    The frontend does NOT provide partner_id.
+    """
+
+    try:
+        partner = _get_partner_for_user(user_id)
+
+        referral_link = (
+            f"https://www.dataagentx.app/?ref="
+            f"{partner['referral_code']}"
+        )
+
+        return {
+            "success": True,
+            "partner": partner,
+            "referral_link": referral_link,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Failed to load partner account: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to load partner account",
+        )
+
+
+# ============================================================
+# PARTNER PORTAL — LIST REFERRALS
+# ============================================================
+
+@router.get("/partner/referrals")
+async def get_partner_referrals(
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    Return referrals belonging ONLY to the authenticated
+    partner.
+    """
+
+    try:
+        partner = _get_partner_for_user(user_id)
+
+        sb = get_supabase_admin()
+
+        result = (
+            sb
+            .table("referrals")
+            .select("*")
+            .eq("partner_id", partner["id"])
+            .order("created_at", desc=True)
+            .execute()
+        )
+
+        referrals = result.data or []
+
+        return {
+            "success": True,
+            "referrals": referrals,
+            "count": len(referrals),
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Failed to load partner referrals: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to load partner referrals",
+        )
+
+
+# ============================================================
+# PARTNER PORTAL — LIST COMMISSIONS
+# ============================================================
+
+@router.get("/partner/commissions")
+async def get_partner_commissions(
+    user_id: str = Depends(get_current_user_id),
+):
+    """
+    Return commissions belonging ONLY to the authenticated
+    partner.
+    """
+
+    try:
+        partner = _get_partner_for_user(user_id)
+
+        sb = get_supabase_admin()
+
+        result = (
+            sb
+            .table("commissions")
+            .select("*")
+            .eq("partner_id", partner["id"])
+            .order("earned_at", desc=True)
+            .execute()
+        )
+
+        commissions = result.data or []
+
+        # ----------------------------------------------------
+        # Calculate totals.
+        #
+        # commissions.amount = customer payment amount.
+        # commission_percentage = partner's commission rate.
+        # ----------------------------------------------------
+
+        total_pending = round(
+            sum(
+                float(c.get("amount") or 0)
+                * float(c.get("commission_percentage") or 0)
+                / 100
+                for c in commissions
+                if c.get("status") == "pending"
+            ),
+            2,
+        )
+
+        total_paid = round(
+            sum(
+                float(c.get("amount") or 0)
+                * float(c.get("commission_percentage") or 0)
+                / 100
+                for c in commissions
+                if c.get("status") == "paid"
+            ),
+            2,
+        )
+
+        total_reversed = round(
+            sum(
+                float(c.get("amount") or 0)
+                * float(c.get("commission_percentage") or 0)
+                / 100
+                for c in commissions
+                if c.get("status") == "reversed"
+            ),
+            2,
+        )
+
+        return {
+            "success": True,
+            "commissions": commissions,
+            "count": len(commissions),
+            "totals": {
+                "pending": total_pending,
+                "paid": total_paid,
+                "reversed": total_reversed,
+            },
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Failed to load partner commissions: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to load partner commissions",
+        )
+
+
+# ============================================================
 # ADMIN — CREATE PARTNER
 # ============================================================
 
@@ -352,6 +584,7 @@ async def create_partner(
         referral_code = _clean_referral_code(
             request.referral_code
         )
+
     else:
         # Ensure generated code isn't already used.
         for _ in range(10):
@@ -369,6 +602,7 @@ async def create_partner(
             if not existing_code.data:
                 referral_code = candidate
                 break
+
         else:
             raise HTTPException(
                 status_code=500,
@@ -498,8 +732,10 @@ async def update_partner_status(
     Admin only.
 
     Historical referrals and commissions are preserved.
+
     Deactivating a partner prevents new referral attribution
-    because active referral-code lookup only accepts active partners.
+    because active referral-code lookup only accepts active
+    partners.
     """
 
     status = request.status.strip().lower()
