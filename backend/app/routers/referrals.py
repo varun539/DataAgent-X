@@ -45,6 +45,10 @@ class CreatePartnerRequest(BaseModel):
     commission_duration_months: int = DEFAULT_COMMISSION_DURATION_MONTHS
 
 
+class UpdatePartnerStatusRequest(BaseModel):
+    status: str
+
+
 # ============================================================
 # HELPERS
 # ============================================================
@@ -476,6 +480,101 @@ async def list_partners(
         "success": True,
         "partners": result.data or [],
     }
+
+
+# ============================================================
+# ADMIN — UPDATE PARTNER STATUS
+# ============================================================
+
+@router.patch("/admin/partners/{partner_id}/status")
+async def update_partner_status(
+    partner_id: str,
+    request: UpdatePartnerStatusRequest,
+    admin=Depends(require_admin),
+):
+    """
+    Activate or deactivate a referral partner.
+
+    Admin only.
+
+    Historical referrals and commissions are preserved.
+    Deactivating a partner prevents new referral attribution
+    because active referral-code lookup only accepts active partners.
+    """
+
+    status = request.status.strip().lower()
+
+    if status not in {"active", "inactive"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Status must be either active or inactive",
+        )
+
+    sb = get_supabase_admin()
+
+    try:
+        existing = (
+            sb
+            .table("partners")
+            .select("*")
+            .eq("id", partner_id)
+            .limit(1)
+            .execute()
+        )
+
+        rows = existing.data or []
+
+        if not rows:
+            raise HTTPException(
+                status_code=404,
+                detail="Partner not found",
+            )
+
+        result = (
+            sb
+            .table("partners")
+            .update({
+                "status": status,
+            })
+            .eq("id", partner_id)
+            .execute()
+        )
+
+        updated_rows = result.data or []
+
+        if not updated_rows:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to update partner status",
+            )
+
+        partner = updated_rows[0]
+
+        logger.info(
+            "Partner status updated: id=%s status=%s by_admin=%s",
+            partner_id,
+            status,
+            admin["id"],
+        )
+
+        return {
+            "success": True,
+            "partner": partner,
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception(
+            "Partner status update failed: %s",
+            exc,
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to update partner status",
+        )
 
 
 # ============================================================
