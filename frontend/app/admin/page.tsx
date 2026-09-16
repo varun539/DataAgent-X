@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -14,6 +15,7 @@ type Partner = {
   commission_percentage: number;
   commission_duration_months: number;
   status: string;
+  user_id: string | null;
   created_at: string;
 };
 
@@ -70,6 +72,11 @@ export default function AdminPage() {
   const [updatingPartnerId, setUpdatingPartnerId] = useState<string | null>(
     null
   );
+
+  const [showConnectPartner, setShowConnectPartner] = useState(false);
+  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
+  const [partnerUserId, setPartnerUserId] = useState("");
+  const [connectingPartner, setConnectingPartner] = useState(false);
 
   async function getAccessToken() {
     const {
@@ -232,6 +239,68 @@ export default function AdminPage() {
     } finally {
       setUpdatingPartnerId(null);
     }
+  }
+
+  async function connectPartnerAccount(event: React.FormEvent) {
+    event.preventDefault();
+
+    if (!selectedPartner) {
+      return;
+    }
+
+    if (!partnerUserId.trim()) {
+      setError("Supabase User ID is required.");
+      return;
+    }
+
+    try {
+      setConnectingPartner(true);
+      setError("");
+
+      const response = await apiRequest(
+        `/referrals/admin/partners/${selectedPartner.id}/connect`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            user_id: partnerUserId.trim(),
+          }),
+        }
+      );
+
+      if (response.success) {
+        setShowConnectPartner(false);
+        setSelectedPartner(null);
+        setPartnerUserId("");
+        await loadAdminData();
+      }
+    } catch (err) {
+      console.error(err);
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to connect partner account."
+      );
+    } finally {
+      setConnectingPartner(false);
+    }
+  }
+
+  function openConnectPartner(partner: Partner) {
+    setSelectedPartner(partner);
+    setPartnerUserId("");
+    setError("");
+    setShowConnectPartner(true);
+  }
+
+  function closeConnectPartner() {
+    if (connectingPartner) {
+      return;
+    }
+
+    setShowConnectPartner(false);
+    setSelectedPartner(null);
+    setPartnerUserId("");
   }
 
   async function signOut() {
@@ -487,6 +556,7 @@ export default function AdminPage() {
                       <th>Commission</th>
                       <th>Duration</th>
                       <th>Status</th>
+                      <th>Connection</th>
                       <th>Action</th>
                     </tr>
                   </thead>
@@ -524,6 +594,22 @@ export default function AdminPage() {
                             >
                               {partner.status}
                             </span>
+                          </td>
+
+                          <td>
+                            {partner.user_id ? (
+                              <span className="connection-status connected">
+                                ● Connected
+                              </span>
+                            ) : (
+                              <button
+                                className="action-button connect-button"
+                                onClick={() => openConnectPartner(partner)}
+                                disabled={updating}
+                              >
+                                Connect Account
+                              </button>
+                            )}
                           </td>
 
                           <td>
@@ -711,6 +797,76 @@ export default function AdminPage() {
               </div>
             )}
           </section>
+        )}
+
+        {showConnectPartner && selectedPartner && (
+          <div
+            className="modal-backdrop"
+            onClick={closeConnectPartner}
+          >
+            <div
+              className="admin-modal"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="modal-header">
+                <div>
+                  <h2>Connect Partner Account</h2>
+                  <p>
+                    Link the partner to their existing DataAgent X account.
+                  </p>
+                </div>
+
+                <button
+                  className="modal-close"
+                  onClick={closeConnectPartner}
+                  disabled={connectingPartner}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="partner-connect-info">
+                <div>
+                  <span>Partner</span>
+                  <strong>{selectedPartner.name}</strong>
+                </div>
+
+                <div>
+                  <span>Partner email</span>
+                  <strong>{selectedPartner.email}</strong>
+                </div>
+              </div>
+
+              <form onSubmit={connectPartnerAccount}>
+                <label>
+                  Supabase User ID
+                  <input
+                    value={partnerUserId}
+                    onChange={(event) =>
+                      setPartnerUserId(event.target.value.trim())
+                    }
+                    placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                    autoComplete="off"
+                    disabled={connectingPartner}
+                  />
+                  <small>
+                    The Supabase account email must match the partner email
+                    above. The backend will verify this before connecting.
+                  </small>
+                </label>
+
+                <button
+                  type="submit"
+                  className="primary-button full-width"
+                  disabled={connectingPartner}
+                >
+                  {connectingPartner
+                    ? "Connecting..."
+                    : "Connect Account"}
+                </button>
+              </form>
+            </div>
+          </div>
         )}
 
         {showCreatePartner && (
@@ -1056,6 +1212,26 @@ export default function AdminPage() {
           cursor: not-allowed;
         }
 
+        .connection-status {
+          display: inline-block;
+          font-size: 12px;
+          font-weight: 600;
+          white-space: nowrap;
+        }
+
+        .connection-status.connected {
+          color: #047857;
+        }
+
+        .connect-button {
+          background: #eef2ff;
+          color: #4338ca;
+        }
+
+        .connect-button:hover:not(:disabled) {
+          background: #e0e7ff;
+        }
+
         .danger-button {
           background: #fef2f2;
           color: #b91c1c;
@@ -1205,6 +1381,34 @@ export default function AdminPage() {
           display: grid;
           grid-template-columns: 1fr 1fr;
           gap: 14px;
+        }
+
+        .partner-connect-info {
+          display: grid;
+          gap: 12px;
+          margin-bottom: 20px;
+          padding: 14px;
+          background: #f9fafb;
+          border: 1px solid #e5e7eb;
+          border-radius: 10px;
+        }
+
+        .partner-connect-info div {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+
+        .partner-connect-info span {
+          color: #6b7280;
+          font-size: 12px;
+          font-weight: 500;
+        }
+
+        .partner-connect-info strong {
+          font-size: 14px;
+          color: #111827;
+          word-break: break-word;
         }
 
         @media (max-width: 900px) {
