@@ -24,6 +24,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from supabase import create_client
 
+from app.core.auth import require_admin
+
 logger = logging.getLogger("dataagentx.billing")
 router = APIRouter()
 
@@ -907,6 +909,194 @@ async def lemonsqueezy_webhook(request: Request):
 
     return JSONResponse({"received": True})
 
+
+
+# ─────────────────────────────────────────────
+# ADMIN BUSINESS METRICS
+# ─────────────────────────────────────────────
+
+@router.get("/admin/metrics")
+async def get_admin_metrics(
+    admin=Depends(require_admin),
+):
+    """
+    Return live business metrics for the internal Admin dashboard.
+
+    The metrics are derived from the application's `usage` table:
+    - total users = all initialized usage records
+    - paying customers = Starter + Pro users
+    - current MRR = Starter users * $29 + Pro users * $49
+    - trial users = non-paid users still inside the 7-day trial
+    - free users = non-paid users whose trial has ended
+    - new users = users whose usage row was created in the last 7/30 days
+
+    Historical gross revenue is intentionally not reported here because the
+    current database does not maintain a complete payment ledger. MRR is the
+    reliable current run-rate metric available from subscription state.
+    """
+    try:
+        sb = _supabase()
+
+        # Supabase responses are paginated. Read in pages so the dashboard
+        # remains accurate beyond the default 1,000-row API limit.
+        rows: list[dict[str, Any]] = []
+        page_size = 1000
+        offset = 0
+
+        while True:
+            response = (
+                sb.table("usage")
+                .select(
+                    "user_id,plan,created_at,trial_start,"
+                    "analyses_used,analyses_limit"
+                )
+                .range(offset, offset + page_size - 1)
+                .execute()
+            )
+
+            page_rows = response.data or []
+            rows.extend(page_rows)
+
+            if len(page_rows) < page_size:
+                break
+
+            offset += page_size
+
+            # Safety guard for accidental runaway pagination.
+            if offset > 1_000_000:
+                logger.error(
+                    "Admin metrics pagination exceeded safety limit"
+                )
+                break
+
+        now = datetime.now(timezone.utc)
+        cutoff_7d = now - timedelta(days=7)
+        cutoff_30d = now - timedelta(days=30)
+
+        total_users = len(rows)
+        starter_customers = 0
+        pro_customers = 0
+        trial_users = 0
+        free_users = 0
+        analyses_used = 0
+        new_users_7d = 0
+        new_users_30d = 0
+
+        for row in rows:
+            plan = str(row.get("plan") or "free").lower()
+
+            try:
+                analyses_used += int(row.get("analyses_used") or 0)
+            except (TypeError, ValueError):
+                pass
+
+            created_raw = row.get("created_at")
+            created_at = None
+
+            if created_raw:
+                try:
+                    if isinstance(created_raw, str):
+                        created_at = datetime.fromisoformat(
+                            created_raw.replace("Z", "+00:00")
+                        )
+                    else:
+                        created_at = created_raw
+
+                    if created_at.tzinfo is None:
+                        created_at = created_at.replace(
+                            tzinfo=timezone.utc
+                        )
+                except Exception:
+                    created_at = None
+
+            if created_at:
+                if created_at >= cutoff_7d:
+                    new_users_7d += 1
+                if created_at >= cutoff_30d:
+                    new_users_30d += 1
+
+            if plan == "starter":
+                starter_customers += 1
+                continue
+
+            if plan == "pro":
+                pro_customers += 1
+                continue
+
+            trial_start_raw = (
+                row.get("trial_start")
+                or row.get("created_at")
+            )
+
+            in_trial = False
+
+            if trial_start_raw:
+                try:
+                    if isinstance(trial_start_raw, str):
+                        trial_start = datetime.fromisoformat(
+                            trial_start_raw.replace("Z", "+00:00")
+                        )
+                    else:
+                        trial_start = trial_start_raw
+
+                    if trial_start.tzinfo is None:
+                        trial_start = trial_start.replace(
+                            tzinfo=timezone.utc
+                        )
+
+                    in_trial = (
+                        now
+                        < trial_start + timedelta(days=TRIAL_DAYS)
+                    )
+                except Exception:
+                    in_trial = False
+
+            if in_trial:
+                trial_users += 1
+            else:
+                free_users += 1
+
+        paying_customers = (
+            starter_customers + pro_customers
+        )
+
+        current_mrr = round(
+            starter_customers * PLAN_CONFIG["starter"]["amount"]
+            + pro_customers * PLAN_CONFIG["pro"]["amount"],
+            2,
+        )
+
+        return {
+            "success": True,
+            "generated_at": now.isoformat(),
+            "total_users": total_users,
+            "paying_customers": paying_customers,
+            "starter_customers": starter_customers,
+            "pro_customers": pro_customers,
+            "trial_users": trial_users,
+            "free_users": free_users,
+            "current_mrr": current_mrr,
+            "new_users_7d": new_users_7d,
+            "new_users_30d": new_users_30d,
+            "analyses_used": analyses_used,
+            "plan_breakdown": {
+                "starter": starter_customers,
+                "pro": pro_customers,
+                "trial": trial_users,
+                "free": free_users,
+            },
+            "admin_user_id": admin.get("id"),
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception("Failed to load admin business metrics")
+        raise HTTPException(
+            500,
+            "Failed to load admin business metrics",
+        )
 
 # ─────────────────────────────────────────────
 # GET USAGE (with trial info)

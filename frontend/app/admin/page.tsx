@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
 const API_BASE_URL =
@@ -48,6 +47,29 @@ type Commission = {
   created_at: string;
 };
 
+type BusinessMetrics = {
+  generated_at: string;
+  total_users: number;
+  paying_customers: number;
+  starter_customers: number;
+  pro_customers: number;
+  trial_users: number;
+  free_users: number;
+  current_mrr: number;
+  new_users_7d: number;
+  new_users_30d: number;
+  analyses_used: number;
+  plan_breakdown: {
+    starter: number;
+    pro: number;
+    trial: number;
+    free: number;
+  };
+};
+
+type Tab = "overview" | "partners" | "referrals" | "commissions";
+type CommissionFilter = "all" | "pending" | "approved" | "paid" | "reversed";
+
 export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -55,10 +77,13 @@ export default function AdminPage() {
   const [partners, setPartners] = useState<Partner[]>([]);
   const [referrals, setReferrals] = useState<Referral[]>([]);
   const [commissions, setCommissions] = useState<Commission[]>([]);
+  const [businessMetrics, setBusinessMetrics] =
+    useState<BusinessMetrics | null>(null);
 
-  const [activeTab, setActiveTab] = useState<
-    "overview" | "partners" | "referrals" | "commissions"
-  >("overview");
+  const [activeTab, setActiveTab] = useState<Tab>("overview");
+  const [commissionFilter, setCommissionFilter] =
+    useState<CommissionFilter>("all");
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const [showCreatePartner, setShowCreatePartner] = useState(false);
 
@@ -69,14 +94,16 @@ export default function AdminPage() {
   const [commissionDuration, setCommissionDuration] = useState("12");
   const [creatingPartner, setCreatingPartner] = useState(false);
 
-  const [updatingPartnerId, setUpdatingPartnerId] = useState<string | null>(
-    null
-  );
+  const [updatingPartnerId, setUpdatingPartnerId] =
+    useState<string | null>(null);
 
   const [showConnectPartner, setShowConnectPartner] = useState(false);
-  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
+  const [selectedPartner, setSelectedPartner] =
+    useState<Partner | null>(null);
   const [partnerAccountEmail, setPartnerAccountEmail] = useState("");
   const [connectingPartner, setConnectingPartner] = useState(false);
+
+  const [refreshing, setRefreshing] = useState(false);
 
   async function getAccessToken() {
     const {
@@ -90,7 +117,10 @@ export default function AdminPage() {
     return session.access_token;
   }
 
-  async function apiRequest(endpoint: string, options: RequestInit = {}) {
+  async function apiRequest(
+    endpoint: string,
+    options: RequestInit = {}
+  ) {
     const token = await getAccessToken();
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
@@ -121,21 +151,43 @@ export default function AdminPage() {
     return response.json();
   }
 
-  async function loadAdminData() {
+  async function loadAdminData(showFullLoader = true) {
     try {
-      setLoading(true);
+      if (showFullLoader) {
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+
       setError("");
 
-      const [partnersResponse, referralsResponse, commissionsResponse] =
-        await Promise.all([
-          apiRequest("/referrals/admin/partners"),
-          apiRequest("/referrals/admin/referrals"),
-          apiRequest("/referrals/admin/commissions"),
-        ]);
+      const [
+        partnersResponse,
+        referralsResponse,
+        commissionsResponse,
+      ] = await Promise.all([
+        apiRequest("/referrals/admin/partners"),
+        apiRequest("/referrals/admin/referrals"),
+        apiRequest("/referrals/admin/commissions"),
+      ]);
 
       setPartners(partnersResponse.partners || []);
       setReferrals(referralsResponse.referrals || []);
       setCommissions(commissionsResponse.commissions || []);
+
+      // Business metrics are separate so referral admin data can still
+      // load if this optional dashboard endpoint ever has a transient error.
+      try {
+        const metricsResponse = await apiRequest(
+          "/billing/admin/metrics"
+        );
+        setBusinessMetrics(metricsResponse);
+      } catch (metricsError) {
+        console.error("Admin business metrics failed:", metricsError);
+        setBusinessMetrics(null);
+      }
+
+      setLastSyncedAt(new Date().toISOString());
     } catch (err) {
       console.error(err);
 
@@ -146,6 +198,7 @@ export default function AdminPage() {
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }
 
@@ -169,7 +222,7 @@ export default function AdminPage() {
         method: "POST",
         body: JSON.stringify({
           name: partnerName.trim(),
-          email: partnerEmail.trim(),
+          email: partnerEmail.trim().toLowerCase(),
           referral_code: referralCode.trim() || null,
           commission_percentage: Number(commissionPercentage),
           commission_duration_months: Number(commissionDuration),
@@ -184,7 +237,7 @@ export default function AdminPage() {
         setCommissionDuration("12");
         setShowCreatePartner(false);
 
-        await loadAdminData();
+        await loadAdminData(false);
       }
     } catch (err) {
       console.error(err);
@@ -227,7 +280,7 @@ export default function AdminPage() {
         }
       );
 
-      await loadAdminData();
+      await loadAdminData(false);
     } catch (err) {
       console.error(err);
 
@@ -248,7 +301,7 @@ export default function AdminPage() {
       return;
     }
 
-    const email = selectedPartner.email.trim().toLowerCase();
+    const email = partnerAccountEmail.trim().toLowerCase();
 
     if (!email) {
       setError("Partner email is required.");
@@ -273,7 +326,7 @@ export default function AdminPage() {
         setShowConnectPartner(false);
         setSelectedPartner(null);
         setPartnerAccountEmail("");
-        await loadAdminData();
+        await loadAdminData(false);
       }
     } catch (err) {
       console.error(err);
@@ -310,21 +363,163 @@ export default function AdminPage() {
     window.location.href = "/login";
   }
 
-  const totalCommission = commissions.reduce(
-    (sum, commission) => sum + Number(commission.amount || 0),
-    0
+  const totalCommission = useMemo(
+    () =>
+      commissions.reduce(
+        (sum, commission) => sum + Number(commission.amount || 0),
+        0
+      ),
+    [commissions]
   );
 
-  const pendingCommission = commissions
-    .filter((commission) => commission.status === "pending")
-    .reduce(
-      (sum, commission) => sum + Number(commission.amount || 0),
-      0
-    );
+  const pendingCommission = useMemo(
+    () =>
+      commissions
+        .filter((commission) => commission.status === "pending")
+        .reduce(
+          (sum, commission) =>
+            sum + Number(commission.amount || 0),
+          0
+        ),
+    [commissions]
+  );
 
-  const convertedReferrals = referrals.filter(
-    (referral) => referral.status === "converted"
+  const approvedCommission = useMemo(
+    () =>
+      commissions
+        .filter((commission) => commission.status === "approved")
+        .reduce(
+          (sum, commission) =>
+            sum + Number(commission.amount || 0),
+          0
+        ),
+    [commissions]
+  );
+
+  const paidCommission = useMemo(
+    () =>
+      commissions
+        .filter((commission) => commission.status === "paid")
+        .reduce(
+          (sum, commission) =>
+            sum + Number(commission.amount || 0),
+          0
+        ),
+    [commissions]
+  );
+
+  const reversedCommission = useMemo(
+    () =>
+      commissions
+        .filter((commission) => commission.status === "reversed")
+        .reduce(
+          (sum, commission) =>
+            sum + Number(commission.amount || 0),
+          0
+        ),
+    [commissions]
+  );
+
+  const netCommission = useMemo(
+    () =>
+      pendingCommission +
+      approvedCommission +
+      paidCommission -
+      reversedCommission,
+    [
+      pendingCommission,
+      approvedCommission,
+      paidCommission,
+      reversedCommission,
+    ]
+  );
+
+  const convertedReferrals = useMemo(
+    () =>
+      referrals.filter(
+        (referral) => referral.status === "converted"
+      ).length,
+    [referrals]
+  );
+
+  const attributedReferrals = useMemo(
+    () =>
+      referrals.filter(
+        (referral) => referral.status === "attributed"
+      ).length,
+    [referrals]
+  );
+
+  const conversionRate =
+    referrals.length > 0
+      ? (convertedReferrals / referrals.length) * 100
+      : 0;
+
+  const activePartners = partners.filter(
+    (partner) => partner.status === "active"
   ).length;
+
+  const connectedPartners = partners.filter(
+    (partner) => Boolean(partner.user_id)
+  ).length;
+
+  const topPartners = useMemo(() => {
+    return [...partners]
+      .map((partner) => {
+        const partnerReferrals = referrals.filter(
+          (referral) => referral.partner_id === partner.id
+        );
+        const partnerCommissions = commissions.filter(
+          (commission) => commission.partner_id === partner.id
+        );
+
+        const commissionTotal = partnerCommissions.reduce(
+          (sum, commission) =>
+            sum + Number(commission.amount || 0),
+          0
+        );
+
+        const converted = partnerReferrals.filter(
+          (referral) => referral.status === "converted"
+        ).length;
+
+        return {
+          ...partner,
+          referralCount: partnerReferrals.length,
+          converted,
+          commissionTotal,
+        };
+      })
+      .sort((a, b) => {
+        if (b.converted !== a.converted) {
+          return b.converted - a.converted;
+        }
+
+        return b.referralCount - a.referralCount;
+      })
+      .slice(0, 5);
+  }, [partners, referrals, commissions]);
+
+  const filteredCommissions = useMemo(() => {
+    if (commissionFilter === "all") {
+      return commissions;
+    }
+
+    return commissions.filter(
+      (commission) => commission.status === commissionFilter
+    );
+  }, [commissions, commissionFilter]);
+
+  const planTotal =
+    (businessMetrics?.plan_breakdown.starter || 0) +
+    (businessMetrics?.plan_breakdown.pro || 0) +
+    (businessMetrics?.plan_breakdown.trial || 0) +
+    (businessMetrics?.plan_breakdown.free || 0);
+
+  function planPercentage(value: number) {
+    if (!planTotal) return 0;
+    return Math.round((value / planTotal) * 100);
+  }
 
   function formatDate(date: string | null) {
     if (!date) return "—";
@@ -334,6 +529,27 @@ export default function AdminPage() {
       month: "short",
       day: "numeric",
     });
+  }
+
+  function formatDateTime(date: string | null) {
+    if (!date) return "—";
+
+    return new Date(date).toLocaleString("en-IN", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  function formatMoney(amount: number, currency = "USD") {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(Number(amount || 0));
   }
 
   function statusClass(status: string) {
@@ -358,12 +574,21 @@ export default function AdminPage() {
     }
   }
 
+  function openTab(tab: Tab) {
+    setActiveTab(tab);
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+  }
+
   if (loading) {
     return (
       <main className="admin-page">
         <div className="admin-loading">
           <div className="admin-spinner" />
           <p>Loading DataAgent X Admin...</p>
+          <small>Preparing your business dashboard</small>
         </div>
       </main>
     );
@@ -374,16 +599,38 @@ export default function AdminPage() {
       <div className="admin-shell">
         <header className="admin-header">
           <div>
-            <p className="admin-eyebrow">DATAAGENT X</p>
-            <h1>Partner Admin</h1>
+            <div className="eyebrow-row">
+              <p className="admin-eyebrow">DATAAGENT X</p>
+              <span className="owner-pill">OWNER CONSOLE</span>
+            </div>
+            <h1>Business Control Center</h1>
             <p className="admin-subtitle">
-              Manage partners, referrals and commissions.
+              Revenue, users, growth and referral performance in one place.
             </p>
+
+            {lastSyncedAt && (
+              <p className="last-sync">
+                Last synced {formatDateTime(lastSyncedAt)}
+              </p>
+            )}
           </div>
 
-          <button className="admin-signout" onClick={signOut}>
-            Sign out
-          </button>
+          <div className="header-actions">
+            <button
+              className="secondary-button refresh-button"
+              onClick={() => loadAdminData(false)}
+              disabled={refreshing}
+            >
+              <span className={refreshing ? "refresh-spin" : ""}>
+                ↻
+              </span>
+              {refreshing ? "Refreshing..." : "Refresh"}
+            </button>
+
+            <button className="admin-signout" onClick={signOut}>
+              Sign out
+            </button>
+          </div>
         </header>
 
         {error && (
@@ -397,74 +644,396 @@ export default function AdminPage() {
         )}
 
         <nav className="admin-tabs">
-          <button
-            className={activeTab === "overview" ? "active" : ""}
-            onClick={() => setActiveTab("overview")}
-          >
-            Overview
-          </button>
-
-          <button
-            className={activeTab === "partners" ? "active" : ""}
-            onClick={() => setActiveTab("partners")}
-          >
-            Partners
-          </button>
-
-          <button
-            className={activeTab === "referrals" ? "active" : ""}
-            onClick={() => setActiveTab("referrals")}
-          >
-            Referrals
-          </button>
-
-          <button
-            className={activeTab === "commissions" ? "active" : ""}
-            onClick={() => setActiveTab("commissions")}
-          >
-            Commissions
-          </button>
+          {(
+            [
+              ["overview", "Overview"],
+              ["partners", "Partners"],
+              ["referrals", "Referrals"],
+              ["commissions", "Commissions"],
+            ] as [Tab, string][]
+          ).map(([tab, label]) => (
+            <button
+              key={tab}
+              className={activeTab === tab ? "active" : ""}
+              onClick={() => setActiveTab(tab)}
+            >
+              {label}
+            </button>
+          ))}
         </nav>
 
         {activeTab === "overview" && (
           <section>
-            <div className="admin-stats">
-              <div className="stat-card">
-                <span>Total Partners</span>
-                <strong>{partners.length}</strong>
+            <div className="hero-panel">
+              <div>
+                <span className="hero-kicker">LIVE BUSINESS SNAPSHOT</span>
+                <h2>
+                  Your growth engine at a glance.
+                </h2>
+                <p>
+                  Current customer state comes from the production usage
+                  records. Referral metrics come from your partner engine.
+                </p>
               </div>
 
-              <div className="stat-card">
-                <span>Total Referrals</span>
-                <strong>{referrals.length}</strong>
-              </div>
-
-              <div className="stat-card">
-                <span>Converted Customers</span>
-                <strong>{convertedReferrals}</strong>
-              </div>
-
-              <div className="stat-card">
-                <span>Total Commissions</span>
-                <strong>${totalCommission.toFixed(2)}</strong>
-              </div>
-
-              <div className="stat-card">
-                <span>Pending Commissions</span>
-                <strong>${pendingCommission.toFixed(2)}</strong>
+              <div className="hero-metric">
+                <span>Current MRR</span>
+                <strong>
+                  {businessMetrics
+                    ? formatMoney(businessMetrics.current_mrr)
+                    : "—"}
+                </strong>
+                <small>Based on current paid plans</small>
               </div>
             </div>
 
-            <div className="admin-section">
+            <div className="admin-stats primary-stats">
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("overview")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Total Users</span>
+                  <span className="stat-icon">👥</span>
+                </div>
+                <strong>
+                  {businessMetrics
+                    ? businessMetrics.total_users.toLocaleString()
+                    : "—"}
+                </strong>
+                <small>
+                  {businessMetrics
+                    ? `+${businessMetrics.new_users_30d} in 30d`
+                    : "Usage records"}
+                </small>
+              </button>
+
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("overview")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Paying Customers</span>
+                  <span className="stat-icon">💳</span>
+                </div>
+                <strong>
+                  {businessMetrics
+                    ? businessMetrics.paying_customers.toLocaleString()
+                    : "—"}
+                </strong>
+                <small>
+                  {businessMetrics
+                    ? `${businessMetrics.pro_customers} Pro · ${businessMetrics.starter_customers} Starter`
+                    : "Paid plans"}
+                </small>
+              </button>
+
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("referrals")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Referred Customers</span>
+                  <span className="stat-icon">🔗</span>
+                </div>
+                <strong>{convertedReferrals}</strong>
+                <small>
+                  {conversionRate.toFixed(1)}% of referred signups converted
+                </small>
+              </button>
+
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("partners")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Active Partners</span>
+                  <span className="stat-icon">🤝</span>
+                </div>
+                <strong>{activePartners}</strong>
+                <small>
+                  {connectedPartners} connected account
+                  {connectedPartners === 1 ? "" : "s"}
+                </small>
+              </button>
+
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("commissions")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Pending Payouts</span>
+                  <span className="stat-icon">⏳</span>
+                </div>
+                <strong>{formatMoney(pendingCommission)}</strong>
+                <small>Partner commissions awaiting payout</small>
+              </button>
+
+              <button
+                className="stat-card interactive"
+                onClick={() => openTab("commissions")}
+              >
+                <div className="stat-topline">
+                  <span className="stat-label">Net Commission</span>
+                  <span className="stat-icon">💰</span>
+                </div>
+                <strong>{formatMoney(netCommission)}</strong>
+                <small>
+                  Earned + approved + paid − reversed
+                </small>
+              </button>
+            </div>
+
+            <div className="dashboard-grid">
+              <section className="admin-section dashboard-card">
+                <div className="section-heading">
+                  <div>
+                    <span className="section-kicker">CUSTOMER BASE</span>
+                    <h2>User mix</h2>
+                    <p>Current users by subscription state.</p>
+                  </div>
+                </div>
+
+                <div className="plan-total">
+                  <strong>
+                    {businessMetrics
+                      ? businessMetrics.total_users.toLocaleString()
+                      : "—"}
+                  </strong>
+                  <span>Total users</span>
+                </div>
+
+                <div className="plan-bars">
+                  {[
+                    [
+                      "Pro",
+                      businessMetrics?.plan_breakdown.pro || 0,
+                      "plan-pro",
+                    ],
+                    [
+                      "Starter",
+                      businessMetrics?.plan_breakdown.starter || 0,
+                      "plan-starter",
+                    ],
+                    [
+                      "Trial",
+                      businessMetrics?.plan_breakdown.trial || 0,
+                      "plan-trial",
+                    ],
+                    [
+                      "Free",
+                      businessMetrics?.plan_breakdown.free || 0,
+                      "plan-free",
+                    ],
+                  ].map(([label, value, cls]) => {
+                    const numericValue = Number(value);
+
+                    return (
+                      <div className="plan-row" key={label}>
+                        <div className="plan-row-head">
+                          <span>{label}</span>
+                          <strong>
+                            {numericValue.toLocaleString()}
+                          </strong>
+                        </div>
+                        <div className="plan-bar-track">
+                          <div
+                            className={`plan-bar ${cls}`}
+                            style={{
+                              width: `${Math.max(
+                                numericValue > 0
+                                  ? planPercentage(numericValue)
+                                  : 0,
+                                numericValue > 0 ? 6 : 0
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        <small>
+                          {planPercentage(numericValue)}%
+                        </small>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="admin-section dashboard-card">
+                <div className="section-heading">
+                  <div>
+                    <span className="section-kicker">REFERRAL FUNNEL</span>
+                    <h2>Partner program pulse</h2>
+                    <p>See where referred customers are moving.</p>
+                  </div>
+                  <button
+                    className="secondary-button compact-button"
+                    onClick={() => openTab("referrals")}
+                  >
+                    Open referrals
+                  </button>
+                </div>
+
+                <div className="funnel">
+                  <button
+                    className="funnel-row"
+                    onClick={() => openTab("referrals")}
+                  >
+                    <span>Attributed</span>
+                    <strong>{attributedReferrals}</strong>
+                    <div className="funnel-track">
+                      <span
+                        style={{
+                          width: `${Math.max(
+                            referrals.length
+                              ? (attributedReferrals / referrals.length) *
+                                  100
+                              : 0,
+                            attributedReferrals ? 8 : 0
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </button>
+
+                  <button
+                    className="funnel-row"
+                    onClick={() => openTab("referrals")}
+                  >
+                    <span>Converted</span>
+                    <strong>{convertedReferrals}</strong>
+                    <div className="funnel-track">
+                      <span
+                        style={{
+                          width: `${Math.max(
+                            referrals.length
+                              ? (convertedReferrals / referrals.length) *
+                                  100
+                              : 0,
+                            convertedReferrals ? 8 : 0
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </button>
+
+                  <div className="funnel-summary">
+                    <div>
+                      <span>Conversion rate</span>
+                      <strong>{conversionRate.toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span>Referred users</span>
+                      <strong>{referrals.length}</strong>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <div className="dashboard-grid">
+              <section className="admin-section dashboard-card">
+                <div className="section-heading">
+                  <div>
+                    <span className="section-kicker">PARTNER PERFORMANCE</span>
+                    <h2>Top referral partners</h2>
+                    <p>Most converted referred customers.</p>
+                  </div>
+                  <button
+                    className="secondary-button compact-button"
+                    onClick={() => openTab("partners")}
+                  >
+                    Manage partners
+                  </button>
+                </div>
+
+                {topPartners.length === 0 ? (
+                  <div className="empty-state small-empty">
+                    No partners yet.
+                  </div>
+                ) : (
+                  <div className="mini-partners">
+                    {topPartners.map((partner, index) => (
+                      <button
+                        className="mini-partner-row"
+                        key={partner.id}
+                        onClick={() => openTab("partners")}
+                      >
+                        <span className="rank-badge">
+                          {index + 1}
+                        </span>
+
+                        <span className="mini-partner-main">
+                          <strong>{partner.name}</strong>
+                          <small>
+                            {partner.referralCount} referral
+                            {partner.referralCount === 1 ? "" : "s"} ·{" "}
+                            {partner.converted} converted
+                          </small>
+                        </span>
+
+                        <span className="mini-partner-money">
+                          {formatMoney(partner.commissionTotal)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="admin-section dashboard-card">
+                <div className="section-heading">
+                  <div>
+                    <span className="section-kicker">CASH OUT</span>
+                    <h2>Commission ledger</h2>
+                    <p>Current partner obligations and reversals.</p>
+                  </div>
+                  <button
+                    className="secondary-button compact-button"
+                    onClick={() => openTab("commissions")}
+                  >
+                    View ledger
+                  </button>
+                </div>
+
+                <div className="ledger-grid">
+                  <div>
+                    <span>Pending</span>
+                    <strong>{formatMoney(pendingCommission)}</strong>
+                    <small>Needs payout</small>
+                  </div>
+
+                  <div>
+                    <span>Approved</span>
+                    <strong>{formatMoney(approvedCommission)}</strong>
+                    <small>Ready to pay</small>
+                  </div>
+
+                  <div>
+                    <span>Paid</span>
+                    <strong>{formatMoney(paidCommission)}</strong>
+                    <small>Already paid</small>
+                  </div>
+
+                  <div>
+                    <span>Reversed</span>
+                    <strong>{formatMoney(reversedCommission)}</strong>
+                    <small>Removed from payable total</small>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <section className="admin-section">
               <div className="section-heading">
                 <div>
-                  <h2>Recent Commissions</h2>
-                  <p>Latest referral earnings.</p>
+                  <span className="section-kicker">ACTIVITY</span>
+                  <h2>Recent commissions</h2>
+                  <p>Latest partner earnings and reversals.</p>
                 </div>
 
                 <button
                   className="secondary-button"
-                  onClick={() => setActiveTab("commissions")}
+                  onClick={() => openTab("commissions")}
                 >
                   View all
                 </button>
@@ -482,12 +1051,13 @@ export default function AdminPage() {
                         <th>Partner</th>
                         <th>Amount</th>
                         <th>Status</th>
+                        <th>Payment</th>
                         <th>Earned</th>
                       </tr>
                     </thead>
 
                     <tbody>
-                      {commissions.slice(0, 10).map((commission) => {
+                      {commissions.slice(0, 8).map((commission) => {
                         const partner = partners.find(
                           (item) => item.id === commission.partner_id
                         );
@@ -495,13 +1065,17 @@ export default function AdminPage() {
                         return (
                           <tr key={commission.id}>
                             <td>
-                              {partner?.name ||
-                                commission.partner_id.slice(0, 8)}
+                              <strong>
+                                {partner?.name ||
+                                  commission.partner_id.slice(0, 8)}
+                              </strong>
                             </td>
 
                             <td>
-                              {commission.currency}{" "}
-                              {Number(commission.amount).toFixed(2)}
+                              {formatMoney(
+                                Number(commission.amount || 0),
+                                commission.currency || "USD"
+                              )}
                             </td>
 
                             <td>
@@ -515,6 +1089,14 @@ export default function AdminPage() {
                             </td>
 
                             <td>
+                              <code>
+                                {commission.payment_id
+                                  ? commission.payment_id.slice(0, 14)
+                                  : "—"}
+                              </code>
+                            </td>
+
+                            <td>
                               {formatDate(commission.earned_at)}
                             </td>
                           </tr>
@@ -524,7 +1106,7 @@ export default function AdminPage() {
                   </table>
                 </div>
               )}
-            </div>
+            </section>
           </section>
         )}
 
@@ -532,8 +1114,11 @@ export default function AdminPage() {
           <section className="admin-section">
             <div className="section-heading">
               <div>
+                <span className="section-kicker">PARTNER MANAGEMENT</span>
                 <h2>Partners</h2>
-                <p>Create and manage your referral partners.</p>
+                <p>
+                  Create, connect and manage referral partners.
+                </p>
               </div>
 
               <button
@@ -542,6 +1127,25 @@ export default function AdminPage() {
               >
                 + Add Partner
               </button>
+            </div>
+
+            <div className="summary-strip">
+              <div>
+                <span>Total</span>
+                <strong>{partners.length}</strong>
+              </div>
+              <div>
+                <span>Active</span>
+                <strong>{activePartners}</strong>
+              </div>
+              <div>
+                <span>Connected</span>
+                <strong>{connectedPartners}</strong>
+              </div>
+              <div>
+                <span>Referrals</span>
+                <strong>{referrals.length}</strong>
+              </div>
             </div>
 
             {partners.length === 0 ? (
@@ -606,7 +1210,9 @@ export default function AdminPage() {
                             ) : (
                               <button
                                 className="action-button connect-button"
-                                onClick={() => openConnectPartner(partner)}
+                                onClick={() =>
+                                  openConnectPartner(partner)
+                                }
                                 disabled={updating}
                               >
                                 Connect Account
@@ -647,10 +1253,26 @@ export default function AdminPage() {
           <section className="admin-section">
             <div className="section-heading">
               <div>
+                <span className="section-kicker">ATTRIBUTION</span>
                 <h2>Referrals</h2>
                 <p>
                   Customer attribution and conversion tracking.
                 </p>
+              </div>
+
+              <div className="inline-actions">
+                <div className="metric-chip">
+                  <span>Total</span>
+                  <strong>{referrals.length}</strong>
+                </div>
+                <div className="metric-chip">
+                  <span>Converted</span>
+                  <strong>{convertedReferrals}</strong>
+                </div>
+                <div className="metric-chip">
+                  <span>Rate</span>
+                  <strong>{conversionRate.toFixed(1)}%</strong>
+                </div>
               </div>
             </div>
 
@@ -720,16 +1342,60 @@ export default function AdminPage() {
           <section className="admin-section">
             <div className="section-heading">
               <div>
+                <span className="section-kicker">PAYOUT LEDGER</span>
                 <h2>Commissions</h2>
                 <p>
-                  Track partner earnings and reversals.
+                  Track partner earnings, payouts and reversals.
                 </p>
+              </div>
+
+              <div className="commission-summary">
+                <div>
+                  <span>Pending</span>
+                  <strong>{formatMoney(pendingCommission)}</strong>
+                </div>
+                <div>
+                  <span>Approved</span>
+                  <strong>{formatMoney(approvedCommission)}</strong>
+                </div>
+                <div>
+                  <span>Paid</span>
+                  <strong>{formatMoney(paidCommission)}</strong>
+                </div>
+                <div>
+                  <span>Reversed</span>
+                  <strong>{formatMoney(reversedCommission)}</strong>
+                </div>
               </div>
             </div>
 
-            {commissions.length === 0 ? (
+            <div className="commission-filters">
+              {(
+                [
+                  ["all", "All"],
+                  ["pending", "Pending"],
+                  ["approved", "Approved"],
+                  ["paid", "Paid"],
+                  ["reversed", "Reversed"],
+                ] as [CommissionFilter, string][]
+              ).map(([filter, label]) => (
+                <button
+                  key={filter}
+                  className={
+                    commissionFilter === filter
+                      ? "filter-pill active"
+                      : "filter-pill"
+                  }
+                  onClick={() => setCommissionFilter(filter)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {filteredCommissions.length === 0 ? (
               <div className="empty-state">
-                No commissions yet.
+                No commissions match this filter.
               </div>
             ) : (
               <div className="table-wrap">
@@ -742,11 +1408,12 @@ export default function AdminPage() {
                       <th>Payment</th>
                       <th>Status</th>
                       <th>Earned</th>
+                      <th>Reversed</th>
                     </tr>
                   </thead>
 
                   <tbody>
-                    {commissions.map((commission) => {
+                    {filteredCommissions.map((commission) => {
                       const partner = partners.find(
                         (item) => item.id === commission.partner_id
                       );
@@ -754,13 +1421,24 @@ export default function AdminPage() {
                       return (
                         <tr key={commission.id}>
                           <td>
-                            {partner?.name ||
-                              commission.partner_id.slice(0, 8)}
+                            <strong>
+                              {partner?.name ||
+                                commission.partner_id.slice(0, 8)}
+                            </strong>
+                            <small>
+                              Customer{" "}
+                              {commission.referred_user_id.slice(
+                                0,
+                                8
+                              )}
+                            </small>
                           </td>
 
                           <td>
-                            {commission.currency}{" "}
-                            {Number(commission.amount).toFixed(2)}
+                            {formatMoney(
+                              Number(commission.amount || 0),
+                              commission.currency || "USD"
+                            )}
                           </td>
 
                           <td>
@@ -791,6 +1469,10 @@ export default function AdminPage() {
                           <td>
                             {formatDate(commission.earned_at)}
                           </td>
+
+                          <td>
+                            {formatDate(commission.reversed_at)}
+                          </td>
                         </tr>
                       );
                     })}
@@ -812,9 +1494,11 @@ export default function AdminPage() {
             >
               <div className="modal-header">
                 <div>
+                  <span className="section-kicker">PARTNER ONBOARDING</span>
                   <h2>Connect Partner Account</h2>
                   <p>
-                    Link the partner to their existing DataAgent X account.
+                    Link the partner to their existing DataAgent X
+                    account.
                   </p>
                 </div>
 
@@ -837,6 +1521,13 @@ export default function AdminPage() {
                   <span>Partner email</span>
                   <strong>{selectedPartner.email}</strong>
                 </div>
+
+                <div>
+                  <span>Referral code</span>
+                  <strong>
+                    {selectedPartner.referral_code}
+                  </strong>
+                </div>
               </div>
 
               <form onSubmit={connectPartnerAccount}>
@@ -854,9 +1545,9 @@ export default function AdminPage() {
                     disabled={connectingPartner}
                   />
                   <small>
-                    The partner must already have a DataAgent X account
-                    using this email address. The backend will verify the
-                    account before connecting it.
+                    The partner must already have a DataAgent X
+                    account using this email address. The backend
+                    verifies the account before connecting it.
                   </small>
                 </label>
 
@@ -885,6 +1576,7 @@ export default function AdminPage() {
             >
               <div className="modal-header">
                 <div>
+                  <span className="section-kicker">PARTNER PROGRAM</span>
                   <h2>Add Partner</h2>
                   <p>
                     Create a new referral partner and tracking code.
@@ -894,6 +1586,7 @@ export default function AdminPage() {
                 <button
                   className="modal-close"
                   onClick={() => setShowCreatePartner(false)}
+                  disabled={creatingPartner}
                 >
                   ×
                 </button>
@@ -908,6 +1601,7 @@ export default function AdminPage() {
                       setPartnerName(event.target.value)
                     }
                     placeholder="GrowthX"
+                    disabled={creatingPartner}
                   />
                 </label>
 
@@ -920,6 +1614,8 @@ export default function AdminPage() {
                       setPartnerEmail(event.target.value)
                     }
                     placeholder="hello@growthx.com"
+                    autoComplete="email"
+                    disabled={creatingPartner}
                   />
                 </label>
 
@@ -933,10 +1629,12 @@ export default function AdminPage() {
                       )
                     }
                     placeholder="GROWTHX"
+                    disabled={creatingPartner}
                   />
 
                   <small>
-                    Leave blank to generate one automatically.
+                    Leave blank to generate a unique code
+                    automatically.
                   </small>
                 </label>
 
@@ -954,6 +1652,7 @@ export default function AdminPage() {
                           event.target.value
                         )
                       }
+                      disabled={creatingPartner}
                     />
                   </label>
 
@@ -968,6 +1667,7 @@ export default function AdminPage() {
                           event.target.value
                         )
                       }
+                      disabled={creatingPartner}
                     />
                   </label>
                 </div>
@@ -990,13 +1690,15 @@ export default function AdminPage() {
       <style jsx>{`
         .admin-page {
           min-height: 100vh;
-          background: #f7f8fa;
+          background:
+            radial-gradient(circle at top left, rgba(17, 24, 39, 0.035), transparent 32%),
+            #f6f7f9;
           color: #111827;
-          padding: 40px 24px;
+          padding: 36px 24px 56px;
         }
 
         .admin-shell {
-          max-width: 1200px;
+          max-width: 1280px;
           margin: 0 auto;
         }
 
@@ -1004,135 +1706,626 @@ export default function AdminPage() {
           display: flex;
           justify-content: space-between;
           align-items: flex-start;
-          gap: 20px;
-          margin-bottom: 30px;
+          gap: 24px;
+          margin-bottom: 26px;
+        }
+
+        .eyebrow-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
         }
 
         .admin-eyebrow {
           font-size: 12px;
-          font-weight: 700;
-          letter-spacing: 0.12em;
-          margin: 0 0 8px;
-          opacity: 0.6;
+          font-weight: 800;
+          letter-spacing: 0.14em;
+          margin: 0;
+          opacity: 0.58;
+        }
+
+        .owner-pill {
+          border: 1px solid #dbe2ea;
+          background: #ffffff;
+          color: #475569;
+          border-radius: 999px;
+          padding: 4px 9px;
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: 0.08em;
         }
 
         .admin-header h1 {
-          font-size: 34px;
-          margin: 0;
+          font-size: 38px;
+          line-height: 1.08;
+          margin: 10px 0 0;
+          letter-spacing: -0.025em;
         }
 
         .admin-subtitle {
-          margin: 8px 0 0;
-          color: #6b7280;
+          margin: 9px 0 0;
+          color: #667085;
+          max-width: 680px;
         }
 
-        .admin-signout {
-          padding: 10px 16px;
-          border: 1px solid #d1d5db;
-          background: white;
-          border-radius: 8px;
+        .last-sync {
+          margin: 8px 0 0;
+          color: #98a2b3;
+          font-size: 12px;
+        }
+
+        .header-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+
+        .admin-signout,
+        .secondary-button,
+        .primary-button {
+          border-radius: 10px;
+          padding: 10px 14px;
+          font-weight: 700;
           cursor: pointer;
+          border: 1px solid #d7dde5;
+          transition:
+            transform 0.16s ease,
+            box-shadow 0.16s ease,
+            background 0.16s ease;
+        }
+
+        .admin-signout,
+        .secondary-button {
+          background: #ffffff;
+          color: #111827;
+        }
+
+        .primary-button {
+          background: #111827;
+          color: #ffffff;
+          border-color: #111827;
+        }
+
+        .admin-signout:hover:not(:disabled),
+        .secondary-button:hover:not(:disabled),
+        .primary-button:hover:not(:disabled),
+        .action-button:hover:not(:disabled),
+        .stat-card.interactive:hover {
+          transform: translateY(-1px);
+          box-shadow: 0 8px 24px rgba(16, 24, 40, 0.07);
+        }
+
+        .primary-button:disabled,
+        .secondary-button:disabled,
+        .admin-signout:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
+        }
+
+        .refresh-button {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+        }
+
+        .refresh-spin {
+          display: inline-block;
+          animation: spin 0.7s linear infinite;
         }
 
         .admin-tabs {
           display: flex;
-          gap: 6px;
-          border-bottom: 1px solid #e5e7eb;
-          margin-bottom: 28px;
+          gap: 4px;
+          border-bottom: 1px solid #e4e7ec;
+          margin-bottom: 26px;
+          overflow-x: auto;
         }
 
         .admin-tabs button {
           border: 0;
           background: transparent;
-          padding: 12px 16px;
+          padding: 12px 16px 11px;
           cursor: pointer;
-          color: #6b7280;
-          font-weight: 600;
+          color: #667085;
+          font-weight: 700;
+          white-space: nowrap;
+          border-bottom: 2px solid transparent;
         }
 
         .admin-tabs button.active {
           color: #111827;
-          border-bottom: 2px solid #111827;
+          border-bottom-color: #111827;
+        }
+
+        .hero-panel {
+          display: grid;
+          grid-template-columns: 1fr 320px;
+          gap: 22px;
+          align-items: stretch;
+          margin-bottom: 18px;
+          padding: 24px;
+          border-radius: 18px;
+          border: 1px solid #dfe4ea;
+          background:
+            linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+          box-shadow: 0 14px 40px rgba(16, 24, 40, 0.04);
+        }
+
+        .hero-kicker,
+        .section-kicker {
+          display: block;
+          color: #6b7280;
+          font-size: 10px;
+          font-weight: 800;
+          letter-spacing: 0.11em;
+        }
+
+        .hero-panel h2 {
+          margin: 8px 0 6px;
+          font-size: 28px;
+          letter-spacing: -0.02em;
+        }
+
+        .hero-panel p {
+          margin: 0;
+          color: #667085;
+          max-width: 700px;
+          line-height: 1.55;
+        }
+
+        .hero-metric {
+          padding: 18px;
+          border-radius: 14px;
+          background: #111827;
+          color: #ffffff;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+        }
+
+        .hero-metric span {
+          font-size: 12px;
+          opacity: 0.7;
+          font-weight: 700;
+        }
+
+        .hero-metric strong {
+          font-size: 34px;
+          margin: 6px 0 4px;
+          letter-spacing: -0.03em;
+        }
+
+        .hero-metric small {
+          opacity: 0.65;
         }
 
         .admin-stats {
           display: grid;
-          grid-template-columns: repeat(5, 1fr);
-          gap: 16px;
-          margin-bottom: 28px;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 14px;
+          margin-bottom: 18px;
         }
 
         .stat-card {
-          background: white;
+          background: #ffffff;
           border: 1px solid #e5e7eb;
-          border-radius: 12px;
-          padding: 20px;
+          border-radius: 14px;
+          padding: 18px;
+          text-align: left;
+          color: #111827;
+          min-height: 142px;
         }
 
-        .stat-card span {
-          display: block;
-          color: #6b7280;
-          font-size: 13px;
-          margin-bottom: 10px;
+        .stat-card.interactive {
+          cursor: pointer;
+          transition:
+            transform 0.16s ease,
+            box-shadow 0.16s ease,
+            border-color 0.16s ease;
+        }
+
+        .stat-topline {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
+
+        .stat-label {
+          color: #667085;
+          font-size: 12px;
+          font-weight: 700;
+        }
+
+        .stat-icon {
+          font-size: 18px;
         }
 
         .stat-card strong {
-          font-size: 26px;
+          display: block;
+          font-size: 29px;
+          margin: 10px 0 5px;
+          letter-spacing: -0.03em;
+        }
+
+        .stat-card small {
+          color: #98a2b3;
+          line-height: 1.4;
+        }
+
+        .dashboard-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 18px;
+          margin-bottom: 18px;
         }
 
         .admin-section {
-          background: white;
+          background: #ffffff;
           border: 1px solid #e5e7eb;
-          border-radius: 12px;
-          padding: 24px;
+          border-radius: 14px;
+          padding: 22px;
+          box-shadow: 0 7px 24px rgba(16, 24, 40, 0.035);
+        }
+
+        .dashboard-card {
+          min-height: 340px;
         }
 
         .section-heading {
           display: flex;
           justify-content: space-between;
-          align-items: center;
-          gap: 20px;
-          margin-bottom: 20px;
+          align-items: flex-start;
+          gap: 18px;
+          margin-bottom: 18px;
         }
 
         .section-heading h2 {
-          margin: 0;
+          margin: 6px 0 0;
           font-size: 20px;
+          letter-spacing: -0.01em;
         }
 
         .section-heading p {
           margin: 5px 0 0;
-          color: #6b7280;
+          color: #667085;
           font-size: 14px;
+          line-height: 1.45;
         }
 
-        .primary-button,
-        .secondary-button {
-          border-radius: 8px;
-          padding: 10px 16px;
-          font-weight: 600;
-          cursor: pointer;
-          border: 1px solid #111827;
+        .compact-button {
+          padding: 8px 11px;
+          white-space: nowrap;
         }
 
-        .primary-button {
-          background: #111827;
-          color: white;
+        .plan-total {
+          display: flex;
+          align-items: baseline;
+          gap: 8px;
+          padding: 10px 0 16px;
         }
 
-        .primary-button:disabled {
-          opacity: 0.6;
-          cursor: not-allowed;
+        .plan-total strong {
+          font-size: 28px;
         }
 
-        .secondary-button {
-          background: white;
+        .plan-total span {
+          color: #667085;
+          font-size: 13px;
+        }
+
+        .plan-bars {
+          display: flex;
+          flex-direction: column;
+          gap: 15px;
+        }
+
+        .plan-row-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          font-size: 13px;
+          margin-bottom: 6px;
+        }
+
+        .plan-row-head span {
+          color: #475467;
+        }
+
+        .plan-row-head strong {
           color: #111827;
         }
 
-        .full-width {
+        .plan-bar-track {
           width: 100%;
+          height: 8px;
+          border-radius: 999px;
+          background: #eef2f6;
+          overflow: hidden;
+        }
+
+        .plan-bar {
+          height: 100%;
+          border-radius: inherit;
+          transition: width 0.45s ease;
+        }
+
+        .plan-pro {
+          background: #111827;
+        }
+
+        .plan-starter {
+          background: #64748b;
+        }
+
+        .plan-trial {
+          background: #a1a1aa;
+        }
+
+        .plan-free {
+          background: #d1d5db;
+        }
+
+        .plan-row > small {
+          display: block;
+          text-align: right;
+          color: #98a2b3;
+          margin-top: 4px;
+          font-size: 11px;
+        }
+
+        .funnel {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+
+        .funnel-row {
+          display: grid;
+          grid-template-columns: 88px 52px 1fr;
+          align-items: center;
+          gap: 10px;
+          border: 0;
+          padding: 8px 0;
+          background: transparent;
+          cursor: pointer;
+          text-align: left;
+        }
+
+        .funnel-row > span {
+          color: #475467;
+          font-size: 13px;
+          font-weight: 600;
+        }
+
+        .funnel-row > strong {
+          font-size: 14px;
+        }
+
+        .funnel-track {
+          height: 9px;
+          border-radius: 999px;
+          background: #eef2f6;
+          overflow: hidden;
+        }
+
+        .funnel-track span {
+          display: block;
+          height: 100%;
+          border-radius: inherit;
+          background: #111827;
+          transition: width 0.45s ease;
+        }
+
+        .funnel-summary {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
           margin-top: 10px;
+        }
+
+        .funnel-summary > div {
+          padding: 13px;
+          border-radius: 11px;
+          background: #f8fafc;
+          border: 1px solid #e8ecf1;
+        }
+
+        .funnel-summary span,
+        .ledger-grid span {
+          display: block;
+          color: #667085;
+          font-size: 12px;
+        }
+
+        .funnel-summary strong {
+          display: block;
+          margin-top: 4px;
+          font-size: 20px;
+        }
+
+        .mini-partners {
+          display: flex;
+          flex-direction: column;
+        }
+
+        .mini-partner-row {
+          display: grid;
+          grid-template-columns: 30px 1fr auto;
+          gap: 10px;
+          align-items: center;
+          width: 100%;
+          padding: 12px 0;
+          border: 0;
+          border-bottom: 1px solid #f0f2f5;
+          background: transparent;
+          text-align: left;
+          cursor: pointer;
+        }
+
+        .mini-partner-row:last-child {
+          border-bottom: 0;
+        }
+
+        .rank-badge {
+          width: 27px;
+          height: 27px;
+          border-radius: 50%;
+          display: grid;
+          place-items: center;
+          background: #f1f3f6;
+          color: #475467;
+          font-size: 12px;
+          font-weight: 800;
+        }
+
+        .mini-partner-main {
+          min-width: 0;
+        }
+
+        .mini-partner-main strong,
+        .mini-partner-main small {
+          display: block;
+        }
+
+        .mini-partner-main strong {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .mini-partner-main small {
+          color: #98a2b3;
+          margin-top: 3px;
+        }
+
+        .mini-partner-money {
+          font-size: 13px;
+          font-weight: 800;
+        }
+
+        .ledger-grid {
+          display: grid;
+          grid-template-columns: repeat(2, 1fr);
+          gap: 10px;
+        }
+
+        .ledger-grid > div {
+          padding: 14px;
+          border: 1px solid #e8ecf1;
+          border-radius: 12px;
+          background: #fafbfc;
+        }
+
+        .ledger-grid strong {
+          display: block;
+          margin: 5px 0 2px;
+          font-size: 20px;
+        }
+
+        .ledger-grid small {
+          color: #98a2b3;
+        }
+
+        .summary-strip {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 10px;
+          margin-bottom: 18px;
+        }
+
+        .summary-strip > div {
+          padding: 12px 14px;
+          background: #f8fafc;
+          border: 1px solid #e8ecf1;
+          border-radius: 11px;
+        }
+
+        .summary-strip span {
+          display: block;
+          color: #667085;
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+        }
+
+        .summary-strip strong {
+          display: block;
+          font-size: 21px;
+          margin-top: 3px;
+        }
+
+        .inline-actions {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+
+        .metric-chip {
+          padding: 8px 11px;
+          border-radius: 999px;
+          background: #f8fafc;
+          border: 1px solid #e6eaf0;
+        }
+
+        .metric-chip span {
+          color: #667085;
+          font-size: 11px;
+          margin-right: 6px;
+        }
+
+        .metric-chip strong {
+          font-size: 12px;
+        }
+
+        .commission-summary {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 14px;
+          justify-content: flex-end;
+        }
+
+        .commission-summary > div {
+          text-align: right;
+        }
+
+        .commission-summary span {
+          display: block;
+          color: #98a2b3;
+          font-size: 11px;
+        }
+
+        .commission-summary strong {
+          display: block;
+          margin-top: 3px;
+          font-size: 15px;
+        }
+
+        .commission-filters {
+          display: flex;
+          gap: 7px;
+          flex-wrap: wrap;
+          margin: 0 0 18px;
+        }
+
+        .filter-pill {
+          border: 1px solid #dfe4ea;
+          background: #ffffff;
+          color: #667085;
+          border-radius: 999px;
+          padding: 7px 11px;
+          cursor: pointer;
+          font-size: 12px;
+          font-weight: 700;
+        }
+
+        .filter-pill.active {
+          background: #111827;
+          border-color: #111827;
+          color: #ffffff;
         }
 
         .table-wrap {
@@ -1142,7 +2335,7 @@ export default function AdminPage() {
         table {
           width: 100%;
           border-collapse: collapse;
-          min-width: 850px;
+          min-width: 900px;
         }
 
         th,
@@ -1151,13 +2344,15 @@ export default function AdminPage() {
           padding: 14px 12px;
           border-bottom: 1px solid #f0f1f3;
           font-size: 14px;
+          vertical-align: middle;
         }
 
         th {
           color: #6b7280;
-          font-size: 12px;
+          font-size: 11px;
           text-transform: uppercase;
-          letter-spacing: 0.04em;
+          letter-spacing: 0.05em;
+          white-space: nowrap;
         }
 
         td strong,
@@ -1185,6 +2380,7 @@ export default function AdminPage() {
           background: #f3f4f6;
           font-size: 12px;
           text-transform: capitalize;
+          white-space: nowrap;
         }
 
         .status.success {
@@ -1204,12 +2400,15 @@ export default function AdminPage() {
 
         .action-button {
           border: 0;
-          border-radius: 7px;
-          padding: 8px 12px;
+          border-radius: 8px;
+          padding: 8px 11px;
           font-size: 12px;
-          font-weight: 600;
+          font-weight: 700;
           cursor: pointer;
           white-space: nowrap;
+          transition:
+            transform 0.16s ease,
+            box-shadow 0.16s ease;
         }
 
         .action-button:disabled {
@@ -1220,7 +2419,7 @@ export default function AdminPage() {
         .connection-status {
           display: inline-block;
           font-size: 12px;
-          font-weight: 600;
+          font-weight: 700;
           white-space: nowrap;
         }
 
@@ -1263,6 +2462,10 @@ export default function AdminPage() {
           border-radius: 10px;
         }
 
+        .small-empty {
+          padding: 34px 18px;
+        }
+
         .admin-error {
           display: flex;
           justify-content: space-between;
@@ -1271,8 +2474,8 @@ export default function AdminPage() {
           color: #b91c1c;
           border: 1px solid #fecaca;
           padding: 12px 16px;
-          border-radius: 8px;
-          margin-bottom: 20px;
+          border-radius: 10px;
+          margin-bottom: 18px;
         }
 
         .admin-error button {
@@ -1288,8 +2491,12 @@ export default function AdminPage() {
           flex-direction: column;
           align-items: center;
           justify-content: center;
-          gap: 14px;
+          gap: 10px;
           color: #6b7280;
+        }
+
+        .admin-loading small {
+          color: #98a2b3;
         }
 
         .admin-spinner {
@@ -1310,7 +2517,7 @@ export default function AdminPage() {
         .modal-backdrop {
           position: fixed;
           inset: 0;
-          background: rgba(0, 0, 0, 0.45);
+          background: rgba(17, 24, 39, 0.48);
           display: flex;
           align-items: center;
           justify-content: center;
@@ -1320,11 +2527,11 @@ export default function AdminPage() {
 
         .admin-modal {
           width: 100%;
-          max-width: 500px;
-          background: white;
-          border-radius: 14px;
+          max-width: 520px;
+          background: #ffffff;
+          border-radius: 16px;
           padding: 24px;
-          box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
+          box-shadow: 0 24px 80px rgba(0, 0, 0, 0.2);
         }
 
         .modal-header {
@@ -1335,20 +2542,54 @@ export default function AdminPage() {
         }
 
         .modal-header h2 {
-          margin: 0;
+          margin: 6px 0 0;
         }
 
         .modal-header p {
           margin: 5px 0 0;
           color: #6b7280;
           font-size: 14px;
+          line-height: 1.45;
         }
 
         .modal-close {
+          align-self: flex-start;
           border: 0;
           background: transparent;
           font-size: 26px;
+          line-height: 1;
           cursor: pointer;
+          color: #667085;
+        }
+
+        .partner-connect-info {
+          display: grid;
+          gap: 10px;
+          margin-bottom: 20px;
+          padding: 14px;
+          background: #f9fafb;
+          border: 1px solid #e5e7eb;
+          border-radius: 11px;
+        }
+
+        .partner-connect-info div {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+
+        .partner-connect-info span {
+          color: #6b7280;
+          font-size: 11px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+        }
+
+        .partner-connect-info strong {
+          font-size: 14px;
+          color: #111827;
+          word-break: break-word;
         }
 
         form {
@@ -1362,7 +2603,7 @@ export default function AdminPage() {
           flex-direction: column;
           gap: 7px;
           font-size: 13px;
-          font-weight: 600;
+          font-weight: 700;
         }
 
         input {
@@ -1375,11 +2616,17 @@ export default function AdminPage() {
 
         input:focus {
           border-color: #111827;
+          box-shadow: 0 0 0 3px rgba(17, 24, 39, 0.06);
+        }
+
+        input:disabled {
+          background: #f8fafc;
         }
 
         label small {
           color: #6b7280;
           font-weight: 400;
+          line-height: 1.4;
         }
 
         .form-row {
@@ -1388,68 +2635,87 @@ export default function AdminPage() {
           gap: 14px;
         }
 
-        .partner-connect-info {
-          display: grid;
-          gap: 12px;
-          margin-bottom: 20px;
-          padding: 14px;
-          background: #f9fafb;
-          border: 1px solid #e5e7eb;
-          border-radius: 10px;
+        .full-width {
+          width: 100%;
         }
 
-        .partner-connect-info div {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
+        @media (max-width: 1020px) {
+          .hero-panel {
+            grid-template-columns: 1fr;
+          }
 
-        .partner-connect-info span {
-          color: #6b7280;
-          font-size: 12px;
-          font-weight: 500;
-        }
-
-        .partner-connect-info strong {
-          font-size: 14px;
-          color: #111827;
-          word-break: break-word;
-        }
-
-        @media (max-width: 900px) {
           .admin-stats {
             grid-template-columns: repeat(2, 1fr);
           }
+
+          .dashboard-grid {
+            grid-template-columns: 1fr;
+          }
         }
 
-        @media (max-width: 600px) {
+        @media (max-width: 760px) {
           .admin-page {
-            padding: 24px 14px;
+            padding: 24px 14px 40px;
           }
 
           .admin-header {
             flex-direction: column;
           }
 
-          .admin-tabs {
-            overflow-x: auto;
+          .admin-header h1 {
+            font-size: 31px;
+          }
+
+          .header-actions {
+            width: 100%;
+          }
+
+          .admin-signout,
+          .refresh-button {
+            flex: 1;
           }
 
           .admin-stats {
             grid-template-columns: 1fr;
           }
 
+          .summary-strip {
+            grid-template-columns: repeat(2, 1fr);
+          }
+
           .section-heading {
-            align-items: flex-start;
             flex-direction: column;
+          }
+
+          .commission-summary {
+            width: 100%;
+            justify-content: flex-start;
+          }
+
+          .commission-summary > div {
+            text-align: left;
           }
 
           .form-row {
             grid-template-columns: 1fr;
           }
         }
-      `}
-      </style>
+
+        @media (max-width: 480px) {
+          .funnel-row {
+            grid-template-columns: 72px 42px 1fr;
+          }
+
+          .summary-strip {
+            grid-template-columns: 1fr 1fr;
+          }
+
+          .funnel-summary,
+          .ledger-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+      `}</style>
     </main>
   );
 }

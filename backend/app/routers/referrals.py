@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import logging
@@ -471,40 +472,38 @@ async def get_partner_commissions(
         # ----------------------------------------------------
         # Calculate totals.
         #
-        # commissions.amount = customer payment amount.
-        # commission_percentage = partner's commission rate.
+        # IMPORTANT:
+        # commissions.amount already stores the COMMISSION amount,
+        # not the customer's payment amount.
+        #
+        # Example:
+        #   Customer pays $49
+        #   Partner rate = 30%
+        #   Stored commission.amount = $14.70
+        #
+        # Do not multiply amount by commission_percentage again.
         # ----------------------------------------------------
 
-        total_pending = round(
-            sum(
-                float(c.get("amount") or 0)
-                * float(c.get("commission_percentage") or 0)
-                / 100
-                for c in commissions
-                if c.get("status") == "pending"
-            ),
-            2,
-        )
+        def _sum_status(status: str) -> float:
+            return round(
+                sum(
+                    float(c.get("amount") or 0)
+                    for c in commissions
+                    if c.get("status") == status
+                ),
+                2,
+            )
 
-        total_paid = round(
-            sum(
-                float(c.get("amount") or 0)
-                * float(c.get("commission_percentage") or 0)
-                / 100
-                for c in commissions
-                if c.get("status") == "paid"
-            ),
-            2,
-        )
+        total_pending = _sum_status("pending")
+        total_approved = _sum_status("approved")
+        total_paid = _sum_status("paid")
+        total_reversed = _sum_status("reversed")
 
-        total_reversed = round(
-            sum(
-                float(c.get("amount") or 0)
-                * float(c.get("commission_percentage") or 0)
-                / 100
-                for c in commissions
-                if c.get("status") == "reversed"
-            ),
+        net_earned = round(
+            total_pending
+            + total_approved
+            + total_paid
+            - total_reversed,
             2,
         )
 
@@ -514,8 +513,10 @@ async def get_partner_commissions(
             "count": len(commissions),
             "totals": {
                 "pending": total_pending,
+                "approved": total_approved,
                 "paid": total_paid,
                 "reversed": total_reversed,
+                "net": net_earned,
             },
         }
 
