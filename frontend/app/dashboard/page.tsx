@@ -462,10 +462,21 @@ export default function Dashboard() {
     setLoading(true);
 
     // ── Ensure usage row exists (trial starts at first dashboard load) ──
-    fetch(`${API_BASE}/billing/init-user`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-    }).catch(() => {});
+    // The backend derives the user identity from the authenticated
+    // Supabase JWT. Never send user_id from the client for billing.
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    if (session?.access_token) {
+      fetch(`${API_BASE}/billing/init-user`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+      }).catch(() => {});
+    }
 
     try {
       const [reps, storeRes] = await Promise.all([
