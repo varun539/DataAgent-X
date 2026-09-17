@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -6,8 +5,11 @@ import { supabase } from "@/lib/supabase";
 import { X, CheckCircle2, ArrowRight, Loader2 } from "lucide-react";
 import { motion } from "framer-motion";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Production-safe fallback. Vercel should still define NEXT_PUBLIC_API_URL
+// explicitly, but production must never fall back to localhost.
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+).replace(/\/$/, "");
 
 type Plan = "starter" | "pro";
 
@@ -25,29 +27,25 @@ export default function UpgradeModal({
   const [loading, setLoading] = useState<Plan | null>(null);
 
   const checkout = async (plan: Plan) => {
-    // The prop is only used as a quick UI sanity check.
-    // The backend MUST use the authenticated Supabase JWT
-    // as the source of truth for the user identity.
     if (!userId) {
       window.location.href = "/login";
       return;
     }
 
-    if (loading) {
-      return;
-    }
+    if (loading) return;
 
     setLoading(plan);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+
     try {
-      // Get the current authenticated Supabase session.
       const {
         data: { session },
         error: sessionError,
       } = await supabase.auth.getSession();
 
       if (sessionError) {
-        console.error("Failed to get Supabase session:", sessionError);
         throw new Error("Unable to verify your session.");
       }
 
@@ -56,31 +54,25 @@ export default function UpgradeModal({
         return;
       }
 
-      const response = await fetch(
-        `${API_URL}/billing/create-checkout`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-          // IMPORTANT:
-          // Do NOT send userId or userEmail.
-          // The backend derives the authenticated user from the JWT.
-          body: JSON.stringify({ plan }),
+      const response = await fetch(`${API_URL}/billing/create-checkout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
         },
-      );
+        body: JSON.stringify({ plan }),
+        signal: controller.signal,
+      });
 
-      let data: {
-        url?: string;
-        detail?: string;
-        message?: string;
-      } = {};
+      const text = await response.text();
+      let data: { url?: string; detail?: string; message?: string } = {};
 
-      try {
-        data = await response.json();
-      } catch {
-        // Keep data empty if the backend returns a non-JSON response.
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          // Keep raw response out of the UI unless no useful error exists.
+        }
       }
 
       if (response.status === 401) {
@@ -90,36 +82,40 @@ export default function UpgradeModal({
       }
 
       if (!response.ok) {
-        console.error(
-          "Checkout creation failed:",
-          response.status,
+        console.error("Checkout creation failed:", {
+          status: response.status,
           data,
-        );
-
+          response: text,
+        });
         throw new Error(
           data.detail ||
             data.message ||
-            "Checkout creation failed.",
+            `Checkout creation failed (${response.status}).`,
         );
       }
 
       if (!data.url) {
         console.error("Checkout response missing URL:", data);
-        throw new Error("No checkout URL returned.");
+        throw new Error("No checkout URL returned by the billing server.");
       }
 
-      // Redirect the authenticated user to Lemon Squeezy.
-      window.location.href = data.url;
+      window.location.assign(data.url);
     } catch (error) {
       console.error("Checkout failed:", error);
 
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Checkout failed. Please try again.";
+      if (error instanceof DOMException && error.name === "AbortError") {
+        alert("Checkout is taking too long. Please try again.");
+      } else {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Checkout failed. Please try again.";
+        alert(message);
+      }
 
-      alert(message);
       setLoading(null);
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 
@@ -132,13 +128,8 @@ export default function UpgradeModal({
       >
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h2 className="text-2xl font-black text-white">
-              Upgrade DataAgent X
-            </h2>
-
-            <p className="text-slate-500 text-sm mt-1">
-              Choose the plan that fits your store
-            </p>
+            <h2 className="text-2xl font-black text-white">Upgrade DataAgent X</h2>
+            <p className="text-slate-500 text-sm mt-1">Choose the plan that fits your store</p>
           </div>
 
           <button
@@ -153,156 +144,130 @@ export default function UpgradeModal({
         </div>
 
         <div className="grid md:grid-cols-2 gap-5">
+          <PlanCard
+            name="Starter"
+            price="$29"
+            features={[
+              "10 analyses per month",
+              "Revenue forecasting",
+              "Churn detection",
+              "Customer risk alerts",
+              "VIP customer tracking",
+              "Money leak detection",
+              "PDF export",
+              "Email support",
+            ]}
+            loading={loading === "starter"}
+            disabled={loading !== null}
+            onClick={() => checkout("starter")}
+          />
 
-          {/* Starter */}
-          <div className="p-6 rounded-2xl bg-white/[0.03] border border-white/[0.07] flex flex-col">
-            <p className="text-xs uppercase tracking-widest text-slate-500 font-bold mb-3">
-              Starter
-            </p>
-
-            <div className="flex items-end gap-1 mb-1">
-              <span className="text-4xl font-black text-white">
-                $29
-              </span>
-
-              <span className="text-slate-500 mb-1 text-sm">
-                / month
-              </span>
-            </div>
-
-            <p className="text-[11px] text-slate-600 mb-5">
-              cancel anytime
-            </p>
-
-            <ul className="space-y-2.5 text-sm text-slate-400 mb-6 flex-1">
-              {[
-                "10 analyses per month",
-                "Revenue forecasting",
-                "Churn detection",
-                "Customer risk alerts",
-                "VIP customer tracking",
-                "Money leak detection",
-                "PDF export",
-                "Email support",
-              ].map((feature) => (
-                <li
-                  key={feature}
-                  className="flex items-center gap-2"
-                >
-                  <CheckCircle2
-                    size={14}
-                    className="text-emerald-400 flex-shrink-0"
-                  />
-
-                  {feature}
-                </li>
-              ))}
-            </ul>
-
-            <button
-              type="button"
-              onClick={() => checkout("starter")}
-              disabled={loading !== null}
-              className="w-full py-3 rounded-xl bg-white text-black font-black text-sm hover:bg-slate-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-            >
-              {loading === "starter" ? (
-                <>
-                  <Loader2
-                    size={14}
-                    className="animate-spin"
-                  />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  Get Starter
-                  <ArrowRight size={14} />
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Pro */}
-          <div className="p-6 rounded-2xl bg-gradient-to-br from-indigo-500/15 to-violet-500/10 border border-indigo-500/25 flex flex-col relative overflow-hidden">
-            <div className="absolute top-4 right-4">
-              <span className="px-2.5 py-1 rounded-full bg-indigo-500 text-white text-[10px] font-black uppercase tracking-widest">
-                Most Popular
-              </span>
-            </div>
-
-            <p className="text-xs uppercase tracking-widest text-indigo-400 font-bold mb-3">
-              Pro
-            </p>
-
-            <div className="flex items-end gap-1 mb-1">
-              <span className="text-4xl font-black text-white">
-                $49
-              </span>
-
-              <span className="text-slate-400 mb-1 text-sm">
-                / month
-              </span>
-            </div>
-
-            <p className="text-[11px] text-slate-500 mb-5">
-              cancel anytime
-            </p>
-
-            <ul className="space-y-2.5 text-sm text-slate-300 mb-6 flex-1">
-              {[
-                "Unlimited analyses",
-                "Shopify auto-sync (daily)",
-                "Priority AI processing",
-                "VIP customer tracking",
-                "Money leak detection",
-                "AI Business Copilot",
-                "PDF & CSV export",
-                "Priority support",
-              ].map((feature) => (
-                <li
-                  key={feature}
-                  className="flex items-center gap-2"
-                >
-                  <CheckCircle2
-                    size={14}
-                    className="text-emerald-400 flex-shrink-0"
-                  />
-
-                  {feature}
-                </li>
-              ))}
-            </ul>
-
-            <button
-              type="button"
-              onClick={() => checkout("pro")}
-              disabled={loading !== null}
-              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-            >
-              {loading === "pro" ? (
-                <>
-                  <Loader2
-                    size={14}
-                    className="animate-spin"
-                  />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  Get Pro
-                  <ArrowRight size={14} />
-                </>
-              )}
-            </button>
-          </div>
+          <PlanCard
+            name="Pro"
+            price="$49"
+            popular
+            pro
+            features={[
+              "Unlimited analyses",
+              "Shopify auto-sync (daily)",
+              "Priority AI processing",
+              "VIP customer tracking",
+              "Money leak detection",
+              "AI Business Copilot",
+              "PDF & CSV export",
+              "Priority support",
+            ]}
+            loading={loading === "pro"}
+            disabled={loading !== null}
+            onClick={() => checkout("pro")}
+          />
         </div>
 
         <p className="text-center text-[11px] text-slate-600 mt-5">
-          Secure payment via Lemon Squeezy · Cancel anytime · No
-          hidden fees
+          Secure payment via Lemon Squeezy · Cancel anytime · No hidden fees
         </p>
       </motion.div>
     </div>
   );
 }
 
+function PlanCard({
+  name,
+  price,
+  features,
+  loading,
+  disabled,
+  onClick,
+  popular = false,
+  pro = false,
+}: {
+  name: string;
+  price: string;
+  features: string[];
+  loading: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  popular?: boolean;
+  pro?: boolean;
+}) {
+  return (
+    <div
+      className={
+        pro
+          ? "p-6 rounded-2xl bg-gradient-to-br from-indigo-500/15 to-violet-500/10 border border-indigo-500/25 flex flex-col relative overflow-hidden"
+          : "p-6 rounded-2xl bg-white/[0.03] border border-white/[0.07] flex flex-col"
+      }
+    >
+      {popular && (
+        <div className="absolute top-4 right-4">
+          <span className="px-2.5 py-1 rounded-full bg-indigo-500 text-white text-[10px] font-black uppercase tracking-widest">
+            Most Popular
+          </span>
+        </div>
+      )}
+
+      <p className={`text-xs uppercase tracking-widest font-bold mb-3 ${pro ? "text-indigo-400" : "text-slate-500"}`}>
+        {name}
+      </p>
+
+      <div className="flex items-end gap-1 mb-1">
+        <span className="text-4xl font-black text-white">{price}</span>
+        <span className="text-slate-500 mb-1 text-sm">/ month</span>
+      </div>
+
+      <p className="text-[11px] text-slate-600 mb-5">cancel anytime</p>
+
+      <ul className={`space-y-2.5 text-sm mb-6 flex-1 ${pro ? "text-slate-300" : "text-slate-400"}`}>
+        {features.map((feature) => (
+          <li key={feature} className="flex items-center gap-2">
+            <CheckCircle2 size={14} className="text-emerald-400 flex-shrink-0" />
+            {feature}
+          </li>
+        ))}
+      </ul>
+
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className={
+          pro
+            ? "w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            : "w-full py-3 rounded-xl bg-white text-black font-black text-sm hover:bg-slate-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+        }
+      >
+        {loading ? (
+          <>
+            <Loader2 size={14} className="animate-spin" />
+            Processing...
+          </>
+        ) : (
+          <>
+            Get {name}
+            <ArrowRight size={14} />
+          </>
+        )}
+      </button>
+    </div>
+  );
+}

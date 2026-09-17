@@ -490,8 +490,6 @@ async def create_checkout(
         "data": {
             "type": "checkouts",
             "attributes": {
-                "store_id": int(store_id),
-                "variant_id": int(variant_id),
                 "checkout_data": {
                     "custom": {
                         "user_id": user_id,
