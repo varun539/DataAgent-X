@@ -20,7 +20,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 import math
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Depends
 from fastapi.responses import JSONResponse
 from supabase import create_client
 
