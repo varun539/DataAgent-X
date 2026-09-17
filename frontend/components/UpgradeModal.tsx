@@ -20,7 +20,7 @@ export default function UpgradeModal({ onClose, userId, userEmail }: {
       const res  = await fetch(`${API_URL}/billing/create-checkout`, {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ user_id: userId, plan, email: userEmail }),
+        body: JSON.stringify({ plan }),
       });
       const data = await res.json();
       if (data.url) window.location.href = data.url;

@@ -465,7 +465,6 @@ export default function Dashboard() {
     fetch(`${API_BASE}/billing/init-user`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_id: uid }),
     }).catch(() => {});
 
     try {
