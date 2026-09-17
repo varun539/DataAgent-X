@@ -51,7 +51,7 @@ class UpdatePartnerStatusRequest(BaseModel):
 
 
 class ConnectPartnerAccountRequest(BaseModel):
-    user_id: str
+    email: str
 
 
 # ============================================================
@@ -828,24 +828,25 @@ async def connect_partner_account(
     admin=Depends(require_admin),
 ):
     """
-    Connect a Supabase Auth user to a referral partner.
+    Connect a Supabase Auth user to a referral partner by email.
 
     Security rules:
     - Admin only.
+    - The partner must exist.
     - The Supabase user must exist.
-    - The user's email must match the partner email.
+    - The user's email must exactly match the partner email.
     - A Supabase user cannot belong to another partner.
     - An already-connected partner cannot be silently reassigned.
     """
 
     sb = get_supabase_admin()
 
-    user_id = request.user_id.strip()
+    email = request.email.strip().lower()
 
-    if not user_id:
+    if not email:
         raise HTTPException(
             status_code=400,
-            detail="User ID is required",
+            detail="Email is required",
         )
 
     try:
@@ -872,6 +873,20 @@ async def connect_partner_account(
 
         partner = partner_rows[0]
 
+        partner_email = (
+            partner.get("email") or ""
+        ).strip().lower()
+
+        # --------------------------------------------------------
+        # The supplied email must match the partner email.
+        # --------------------------------------------------------
+
+        if email != partner_email:
+            raise HTTPException(
+                status_code=400,
+                detail="Email does not match the partner email",
+            )
+
         # --------------------------------------------------------
         # Prevent silently replacing an existing connection.
         # --------------------------------------------------------
@@ -879,91 +894,105 @@ async def connect_partner_account(
         existing_partner_user_id = partner.get("user_id")
 
         if existing_partner_user_id:
-            if existing_partner_user_id == user_id:
-                return {
-                    "success": True,
-                    "already_connected": True,
-                    "partner": partner,
-                }
-
-            raise HTTPException(
-                status_code=409,
-                detail="This partner is already connected to another account",
-            )
+            return {
+                "success": True,
+                "already_connected": True,
+                "partner": partner,
+            }
 
         # --------------------------------------------------------
-        # Verify Supabase Auth user exists.
+        # Find Supabase Auth user by email.
         # --------------------------------------------------------
+
+        auth_user = None
 
         try:
-            auth_user_response = sb.auth.admin.get_user_by_id(user_id)
+            page = 1
+            per_page = 1000
+
+            while True:
+                users_response = sb.auth.admin.list_users(
+                    page=page,
+                    per_page=per_page,
+                )
+
+                users = getattr(users_response, "users", None)
+
+                if users is None:
+                    users = []
+
+                for user in users:
+                    user_email = (
+                        getattr(user, "email", None) or ""
+                    ).strip().lower()
+
+                    if user_email == email:
+                        auth_user = user
+                        break
+
+                if auth_user:
+                    break
+
+                if len(users) < per_page:
+                    break
+
+                page += 1
+
         except Exception as exc:
             logger.exception(
-                "Failed to find Supabase Auth user: %s",
+                "Failed to search Supabase Auth users: %s",
                 exc,
             )
 
             raise HTTPException(
-                status_code=404,
-                detail="Supabase user not found",
+                status_code=500,
+                detail="Failed to search Supabase accounts",
             )
-
-        auth_user = getattr(auth_user_response, "user", None)
 
         if not auth_user:
             raise HTTPException(
                 status_code=404,
-                detail="Supabase user not found",
+                detail=(
+                    "No DataAgent X account was found for this "
+                    "partner email. Ask the partner to sign up "
+                    "using this email first."
+                ),
             )
 
-        auth_user_email = (
-            getattr(auth_user, "email", None) or ""
-        ).strip().lower()
+        auth_user_id = getattr(auth_user, "id", None)
 
-        partner_email = (
-            str(partner.get("email") or "")
-            .strip()
-            .lower()
-        )
-
-        # --------------------------------------------------------
-        # Email must match the partner record.
-        # --------------------------------------------------------
-
-        if not auth_user_email:
+        if not auth_user_id:
             raise HTTPException(
-                status_code=400,
-                detail="Supabase user does not have an email address",
-            )
-
-        if auth_user_email != partner_email:
-            raise HTTPException(
-                status_code=400,
-                detail="Supabase user email does not match the partner email",
+                status_code=500,
+                detail="Supabase account is missing a user ID",
             )
 
         # --------------------------------------------------------
-        # Make sure this user isn't already another partner.
+        # Prevent one Auth account from belonging to another
+        # partner.
         # --------------------------------------------------------
 
         existing_connection = (
             sb
             .table("partners")
             .select("*")
-            .eq("user_id", user_id)
+            .eq("user_id", auth_user_id)
             .limit(1)
             .execute()
         )
 
-        existing_connection_rows = existing_connection.data or []
+        existing_rows = existing_connection.data or []
 
-        if existing_connection_rows:
-            existing = existing_connection_rows[0]
+        if existing_rows:
+            existing_partner = existing_rows[0]
 
-            if existing["id"] != partner_id:
+            if existing_partner.get("id") != partner_id:
                 raise HTTPException(
                     status_code=409,
-                    detail="This Supabase user is already connected to another partner",
+                    detail=(
+                        "This DataAgent X account is already "
+                        "connected to another partner"
+                    ),
                 )
 
         # --------------------------------------------------------
@@ -974,7 +1003,7 @@ async def connect_partner_account(
             sb
             .table("partners")
             .update({
-                "user_id": user_id,
+                "user_id": auth_user_id,
             })
             .eq("id", partner_id)
             .execute()
@@ -988,20 +1017,17 @@ async def connect_partner_account(
                 detail="Failed to connect partner account",
             )
 
-        updated_partner = updated_rows[0]
-
         logger.info(
-            "Partner account connected: partner=%s user=%s email=%s by_admin=%s",
+            "Admin %s connected partner %s to Auth user %s",
+            admin,
             partner_id,
-            user_id,
-            auth_user_email,
-            admin["id"],
+            auth_user_id,
         )
 
         return {
             "success": True,
             "already_connected": False,
-            "partner": updated_partner,
+            "partner": updated_rows[0],
         }
 
     except HTTPException:
@@ -1009,7 +1035,7 @@ async def connect_partner_account(
 
     except Exception as exc:
         logger.exception(
-            "Partner account connection failed: %s",
+            "Failed to connect partner account: %s",
             exc,
         )
 

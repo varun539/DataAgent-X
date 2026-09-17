@@ -75,7 +75,7 @@ export default function AdminPage() {
 
   const [showConnectPartner, setShowConnectPartner] = useState(false);
   const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
-  const [partnerUserId, setPartnerUserId] = useState("");
+  const [partnerAccountEmail, setPartnerAccountEmail] = useState("");
   const [connectingPartner, setConnectingPartner] = useState(false);
 
   async function getAccessToken() {
@@ -248,8 +248,10 @@ export default function AdminPage() {
       return;
     }
 
-    if (!partnerUserId.trim()) {
-      setError("Supabase User ID is required.");
+    const email = selectedPartner.email.trim().toLowerCase();
+
+    if (!email) {
+      setError("Partner email is required.");
       return;
     }
 
@@ -262,7 +264,7 @@ export default function AdminPage() {
         {
           method: "POST",
           body: JSON.stringify({
-            user_id: partnerUserId.trim(),
+            email,
           }),
         }
       );
@@ -270,7 +272,7 @@ export default function AdminPage() {
       if (response.success) {
         setShowConnectPartner(false);
         setSelectedPartner(null);
-        setPartnerUserId("");
+        setPartnerAccountEmail("");
         await loadAdminData();
       }
     } catch (err) {
@@ -288,7 +290,7 @@ export default function AdminPage() {
 
   function openConnectPartner(partner: Partner) {
     setSelectedPartner(partner);
-    setPartnerUserId("");
+    setPartnerAccountEmail(partner.email);
     setError("");
     setShowConnectPartner(true);
   }
@@ -300,7 +302,7 @@ export default function AdminPage() {
 
     setShowConnectPartner(false);
     setSelectedPartner(null);
-    setPartnerUserId("");
+    setPartnerAccountEmail("");
   }
 
   async function signOut() {
@@ -839,19 +841,22 @@ export default function AdminPage() {
 
               <form onSubmit={connectPartnerAccount}>
                 <label>
-                  Supabase User ID
+                  Partner account email
                   <input
-                    value={partnerUserId}
+                    type="email"
+                    value={partnerAccountEmail}
                     onChange={(event) =>
-                      setPartnerUserId(event.target.value.trim())
+                      setPartnerAccountEmail(
+                        event.target.value.toLowerCase()
+                      )
                     }
-                    placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                    autoComplete="off"
+                    autoComplete="email"
                     disabled={connectingPartner}
                   />
                   <small>
-                    The Supabase account email must match the partner email
-                    above. The backend will verify this before connecting.
+                    The partner must already have a DataAgent X account
+                    using this email address. The backend will verify the
+                    account before connecting it.
                   </small>
                 </label>
 
@@ -861,8 +866,8 @@ export default function AdminPage() {
                   disabled={connectingPartner}
                 >
                   {connectingPartner
-                    ? "Connecting..."
-                    : "Connect Account"}
+                    ? "Finding & Connecting..."
+                    : "Find & Connect Account"}
                 </button>
               </form>
             </div>
