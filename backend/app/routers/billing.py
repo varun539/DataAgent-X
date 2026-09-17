@@ -1202,7 +1202,6 @@ async def lemonsqueezy_webhook(
         "order_created",
         "subscription_created",
         "subscription_payment_success",
-        "subscription_updated",
     ):
         if user_id and plan in PLAN_CONFIG:
             limit = PLAN_CONFIG[plan][
@@ -1246,36 +1245,48 @@ async def lemonsqueezy_webhook(
                 )
 
     # Subscription cancelled/expired
-    # → downgrade to free and stop future
-    # referral commissions.
+    # → stop future referral commissions.
+    # A cancelled subscription keeps paid access until
+    # the end of the current billing period.
     elif event_name in (
         "subscription_cancelled",
         "subscription_expired",
     ):
         if user_id:
-            try:
-                (
-                    sb.table("usage")
-                    .update({
-                        "plan": "free",
-                        "analyses_limit": 3,
-                        "analyses_used": 0,
-                    })
-                    .eq(
-                        "user_id",
+            # Only an actual expiration removes paid access.
+            # Cancellation means the subscription is ending,
+            # but the customer remains entitled until expiry.
+            if event_name == "subscription_expired":
+                try:
+                    (
+                        sb.table("usage")
+                        .update({
+                            "plan": "free",
+                            "analyses_limit": 3,
+                            "analyses_used": 0,
+                        })
+                        .eq(
+                            "user_id",
+                            user_id,
+                        )
+                        .execute()
+                    )
+
+                    logger.info(
+                        "Downgraded to free after expiration: "
+                        "user=%s",
                         user_id,
                     )
-                    .execute()
-                )
 
+                except Exception:
+                    logger.exception(
+                        "Failed to downgrade user %s",
+                        user_id,
+                    )
+            else:
                 logger.info(
-                    "Downgraded to free: user=%s",
-                    user_id,
-                )
-
-            except Exception:
-                logger.exception(
-                    "Failed to downgrade user %s",
+                    "Subscription cancelled; keeping paid "
+                    "access until expiration: user=%s",
                     user_id,
                 )
 
