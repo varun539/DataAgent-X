@@ -63,27 +63,37 @@ export default function LoginPage() {
     text: string;
     type: "error" | "success";
   } | null>(null);
-  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [checkingAuth, setCheckingAuth] = useState(false);
 
   // ── Session check ──────────────────────────
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session) {
-        router.push("/dashboard");
-      } else {
-        setCheckingAuth(false);
-      }
-    });
+    let active = true;
+
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        if (!active) return;
+        if (session) {
+          router.replace("/dashboard");
+        }
+      })
+      .catch((err) => {
+        console.warn("Auth session check error:", err);
+      });
 
     const { data: sub } = supabase.auth.onAuthStateChange(
       (event, session) => {
+        if (!active) return;
         if (event === "SIGNED_IN" && session) {
-          router.push("/dashboard");
+          router.replace("/dashboard");
         }
       }
     );
 
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, [router]);
 
   // ── Friendly error messages ────────────────
@@ -306,15 +316,6 @@ export default function LoginPage() {
     signup: "Create Account",
     forgot: "Send Reset Link",
   }[mode];
-
-  // ── Loading screen ─────────────────────────
-  if (checkingAuth) {
-    return (
-      <main className="min-h-screen bg-[#050507] flex items-center justify-center">
-        <div className="w-12 h-12 rounded-2xl border border-indigo-500/20 bg-indigo-500/10 animate-pulse" />
-      </main>
-    );
-  }
 
   return (
     <main className="min-h-screen bg-[#050507] text-white flex items-center justify-center px-6 overflow-hidden relative">

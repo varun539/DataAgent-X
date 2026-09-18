@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+).replace(/\/$/, "");
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
@@ -92,6 +93,9 @@ export async function GET(request: Request) {
 
     if (referralCode) {
       try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+
         const referralResponse = await fetch(
           `${API_URL}/referrals/attribute`,
           {
@@ -103,9 +107,10 @@ export async function GET(request: Request) {
             body: JSON.stringify({
               referral_code: referralCode,
             }),
+            signal: controller.signal,
             cache: "no-store",
           }
-        );
+        ).finally(() => clearTimeout(timeoutId));
 
         if (!referralResponse.ok) {
           const errorText = await referralResponse.text();

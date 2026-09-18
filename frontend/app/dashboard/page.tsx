@@ -416,7 +416,9 @@ export default function Dashboard() {
   const [analyzing,        setAnalyzing]       = useState(false);
   const [jobId,            setJobId]           = useState("");
 
-  const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const API_BASE = (
+    process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+  ).replace(/\/$/, "");
   const userId   = user?.id || "";
   const hasConnectedStore = stores.length > 0;
 
@@ -435,19 +437,19 @@ export default function Dashboard() {
   const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
-  
-  
-  
 
   // API helpers
-  const _fetchReports = async (uid: string, limit = 20) => {
-    const res = await fetch(`${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`);
+  const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal) => {
+    const res = await fetch(
+      `${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`,
+      { signal }
+    );
     if (!res.ok) throw new Error("Failed to load reports");
     return res.json();
   };
 
-  const _fetchReport = async (reportId: string) => {
-    const res = await fetch(`${API_BASE}/analyze/report/${reportId}`);
+  const _fetchReport = async (reportId: string, signal?: AbortSignal) => {
+    const res = await fetch(`${API_BASE}/analyze/report/${reportId}`, { signal });
     if (!res.ok) throw new Error("Failed to load report");
     return res.json();
   };
@@ -457,16 +459,15 @@ export default function Dashboard() {
     if (!res.ok) throw new Error("Poll failed");
     return res.json();
   };
+
   const loadDashboard = async (uid: string) => {
     if (!uid) return;
     setLoading(true);
 
     // ── Ensure usage row exists (trial starts at first dashboard load) ──
-    // The backend derives the user identity from the authenticated
-    // Supabase JWT. Never send user_id from the client for billing.
     const {
       data: { session },
-    } = await supabase.auth.getSession();
+    } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
 
     if (session?.access_token) {
       fetch(`${API_BASE}/billing/init-user`, {
@@ -479,38 +480,53 @@ export default function Dashboard() {
     }
 
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+
       const [reps, storeRes] = await Promise.all([
-        _fetchReports(uid),
-        fetch(`${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`),
-      ]);
+        _fetchReports(uid, 20, controller.signal).catch((err) => {
+          console.warn("Failed loading reports list:", err);
+          return { reports: [] };
+        }),
+        fetch(`${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`, {
+          signal: controller.signal,
+        }).catch((err) => {
+          console.warn("Failed loading stores:", err);
+          return { ok: false, json: async () => ({ stores: [] }) } as any;
+        }),
+      ]).finally(() => clearTimeout(timeoutId));
   
-      const reportList = reps.reports || [];
+      const reportList = reps?.reports || [];
       setReports(reportList);
+
+      // Auto-select latest report if none selected
+      if (reportList.length > 0 && !selectedReport) {
+        openReport(reportList[0].id).catch(() => {});
+      }
   
       // ── Usage + Trial check ──
       try {
         const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
         if (usageRes.ok) {
           const u = await usageRes.json();
-          // Trial users get full Pro access
           const effectivePlan = u.trial ? "pro" : u.plan;
           setUserPlan(effectivePlan);
           setPlanFeatures(u.plan_features || {});
   
-          // Show days left in trial
           if (u.trial && u.trial_days_left) {
             setTrialDaysLeft(u.trial_days_left);
           }
   
-          // Auto-show upgrade modal if trial just expired
           if (u.trial_expired && !u.trial) {
             setShowUpgrade(true);
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn("Usage fetch error:", err);
+      }
   
       // ── Stores ──
-      if (storeRes.ok) {
+      if (storeRes && storeRes.ok) {
         const s = await storeRes.json();
         setStores(s.stores || []);
       }
@@ -673,29 +689,61 @@ useEffect(() => {
   // Auth
   useEffect(() => {
     let mounted = true;
+    let loadingData = false;
+
     const init = async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!mounted) return;
-      if (!data.session) { router.replace("/login"); return; }
-      setUser(data.session.user);
-      setUserEmail(data.session.user.email || ""); // ✅ add this
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!mounted) return;
+        if (error || !data?.session) {
+          router.replace("/login");
+          return;
+        }
 
-      await loadDashboard(
-        data.session.user.id
-      );
+        setUser(data.session.user);
+        setUserEmail(data.session.user.email || "");
+        // Unblock dashboard shell immediately so user sees UI
+        setCheckingSession(false);
 
-      setCheckingSession(false);
-
+        if (!loadingData) {
+          loadingData = true;
+          await loadDashboard(data.session.user.id);
+          loadingData = false;
+        }
+      } catch (err) {
+        console.error("Dashboard auth init failed:", err);
+        if (mounted) {
+          setCheckingSession(false);
+          router.replace("/login");
+        }
+      }
     };
 
     window.scrollTo({ top: 0, behavior: "instant" });
     init();
+
     const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return;
-      if (event === "SIGNED_OUT" || !session) { router.replace("/login"); return; }
-      if (event === "SIGNED_IN" && session) { setUser(session.user); await loadDashboard(session.user.id); }
+      if (event === "SIGNED_OUT" || !session) {
+        router.replace("/login");
+        return;
+      }
+      if (event === "SIGNED_IN" && session) {
+        setUser(session.user);
+        setUserEmail(session.user.email || "");
+        setCheckingSession(false);
+        if (!loadingData) {
+          loadingData = true;
+          await loadDashboard(session.user.id);
+          loadingData = false;
+        }
+      }
     });
-    return () => { mounted = false; sub.subscription.unsubscribe(); };
+
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+    };
   }, [router]);
 
   if (checkingSession) {

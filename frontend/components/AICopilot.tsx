@@ -93,7 +93,9 @@ function CopilotUI({
 
   const bottomRef  = useRef<HTMLDivElement | null>(null);
   const isFirstRef = useRef(true);
-  const API_BASE   = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const API_BASE = (
+    process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+  ).replace(/\/$/, "");
 
   useEffect(() => {
     if (isFirstRef.current) { isFirstRef.current = false; return; }

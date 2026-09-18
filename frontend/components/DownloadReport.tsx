@@ -22,7 +22,9 @@ export default function DownloadReport({
 }: DownloadReportProps) {
   const [downloading, setDownloading] = useState(false);
   const [done, setDone] = useState(false);
-  const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const API_BASE = (
+    process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+  ).replace(/\/$/, "");
   const canDownload = plan === "starter" || plan === "pro";
 
   const handleDownload = async () => {

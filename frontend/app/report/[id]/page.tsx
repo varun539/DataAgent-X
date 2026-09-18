@@ -8,7 +8,9 @@ import {
   Sparkles, FileText, Download, LayoutDashboard 
 } from "lucide-react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://dataagent-x-backend.onrender.com";
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+).replace(/\/$/, "");
 
 // ─────────────────────────────────────────────
 // STRICT TYPES
