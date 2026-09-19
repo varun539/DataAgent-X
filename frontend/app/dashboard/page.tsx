@@ -801,8 +801,18 @@ export default function Dashboard() {
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.replace("/login");
+    // Always clear the browser's Supabase session before leaving.
+    // If the network is temporarily slow, do not trap the user on the dashboard.
+    try {
+      await Promise.race([
+        supabase.auth.signOut({ scope: "local" }),
+        new Promise((resolve) => window.setTimeout(resolve, 3000)),
+      ]);
+    } catch (err) {
+      console.warn("Logout request failed; redirecting to login anyway:", err);
+    } finally {
+      window.location.replace("/login");
+    }
   };
 
 
