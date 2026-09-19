@@ -1,4 +1,3 @@
-
 "use client";
 import {
   useEffect, useState, useRef,
@@ -447,6 +446,7 @@ export default function Dashboard() {
   const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
+  const [trialExpired, setTrialExpired] = useState(false);
 
   // API helpers
   // Report-list requests are isolated from store/usage requests.
@@ -455,6 +455,7 @@ export default function Dashboard() {
   const reportsAbortRef = useRef<AbortController | null>(null);
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
+  const accessLockedRef = useRef(false);
 
   const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal) => {
     const res = await fetch(
@@ -467,7 +468,15 @@ export default function Dashboard() {
     );
 
     if (!res.ok) {
-      throw new Error(`Failed to load reports (${res.status})`);
+      const errorData = await res.json().catch(() => ({}));
+      const detail =
+        typeof errorData?.detail === "string"
+          ? errorData.detail
+          : errorData?.detail?.message || `Failed to load reports (${res.status})`;
+
+      const error = new Error(detail) as Error & { status?: number };
+      error.status = res.status;
+      throw error;
     }
 
     const data = await res.json();
@@ -480,8 +489,24 @@ export default function Dashboard() {
   };
 
   const _fetchReport = async (reportId: string, signal?: AbortSignal) => {
-    const res = await fetch(`${API_BASE}/analyze/report/${reportId}`, { signal });
-    if (!res.ok) throw new Error("Failed to load report");
+    const res = await fetch(`${API_BASE}/analyze/report/${reportId}`, {
+      signal,
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+
+    if (!res.ok) {
+      const errorData = await res.json().catch(() => ({}));
+      const detail =
+        typeof errorData?.detail === "string"
+          ? errorData.detail
+          : errorData?.detail?.message || `Failed to load report (${res.status})`;
+
+      const error = new Error(detail) as Error & { status?: number };
+      error.status = res.status;
+      throw error;
+    }
+
     return res.json();
   };
 
@@ -492,7 +517,7 @@ export default function Dashboard() {
   };
 
   const loadReports = async (uid: string) => {
-    if (!uid) return;
+    if (!uid || accessLockedRef.current) return;
 
     const requestId = ++reportsRequestIdRef.current;
 
@@ -526,7 +551,12 @@ export default function Dashboard() {
       try {
         const data = await _fetchReports(uid, 20, controller.signal);
 
-        if (requestId !== reportsRequestIdRef.current) return;
+        if (
+          requestId !== reportsRequestIdRef.current ||
+          accessLockedRef.current
+        ) {
+          return;
+        }
 
         setReports(data.reports);
         setReportsError("");
@@ -578,12 +608,15 @@ export default function Dashboard() {
 
   const applyUsage = (u: any) => {
     const effectivePlan = u?.trial ? "pro" : (u?.plan || "free");
-    const expiredFree = effectivePlan === "free" && u?.trial_expired === true;
+    const expiredFree =
+      effectivePlan === "free" &&
+      (u?.trial_expired === true || u?.can_analyze === false);
 
     setUsageLoaded(true);
     setUsageError("");
     setUserPlan(effectivePlan);
     setPlanFeatures(u?.plan_features || {});
+    setTrialExpired(expiredFree);
 
     if (u?.trial && u?.trial_days_left) {
       setTrialDaysLeft(u.trial_days_left);
@@ -591,16 +624,36 @@ export default function Dashboard() {
       setTrialDaysLeft(null);
     }
 
-    // Expired users must not keep an already-open report in memory.
     if (expiredFree) {
+      // Expiry is authoritative. Invalidate every in-flight report request.
+      accessLockedRef.current = true;
+      reportsRequestIdRef.current += 1;
+      openReportRequestIdRef.current += 1;
+      reportsAbortRef.current?.abort();
+      openReportAbortRef.current?.abort();
+
       setSelectedReport(null);
       setComparisonReport(null);
       setReports([]);
+      setReportsLoading(false);
       setReportsError("");
+      setReportOpenError("");
       setNewAnalysisMode(false);
       setFile(null);
+      setAnalyzing(false);
+      setSyncing(false);
+      setSyncMessage("");
       setShowUpgrade(true);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    } else {
+      accessLockedRef.current = false;
+
+      if (effectivePlan === "starter" || effectivePlan === "pro" || u?.trial) {
+        setShowUpgrade(false);
+      }
     }
 
     return effectivePlan;
@@ -662,14 +715,38 @@ export default function Dashboard() {
           }
         } catch (err) {
           console.warn(`Usage load attempt ${attempt + 1} failed:`, err);
+
           if (!activationRequired) {
-            setUsageError(
+            const message =
               err instanceof Error
                 ? err.name === "AbortError"
                   ? "Account access request timed out"
                   : err.message
-                : "Unable to load account access"
-            );
+                : "Unable to load account access";
+
+            setUsageError(message);
+            setUsageLoaded(false);
+            setUserPlan("free");
+            setTrialExpired(false);
+
+            accessLockedRef.current = true;
+            reportsRequestIdRef.current += 1;
+            openReportRequestIdRef.current += 1;
+            reportsAbortRef.current?.abort();
+            openReportAbortRef.current?.abort();
+
+            setSelectedReport(null);
+            setComparisonReport(null);
+            setReports([]);
+            setReportsLoading(false);
+            setReportOpenError("");
+            setNewAnalysisMode(false);
+            setFile(null);
+            setShowUpgrade(false);
+
+            if (fileInputRef.current) {
+              fileInputRef.current.value = "";
+            }
           }
         } finally {
           window.clearTimeout(timeoutId);
@@ -760,6 +837,11 @@ export default function Dashboard() {
     reportId: string,
     reportListOverride?: ReportMeta[]
   ) => {
+    if (!reportId || accessLockedRef.current || trialExpired) {
+      if (trialExpired) setShowUpgrade(true);
+      return;
+    }
+
     setNewAnalysisMode(false);
     const requestId = ++openReportRequestIdRef.current;
 
@@ -780,7 +862,13 @@ export default function Dashboard() {
 
       const current = await _fetchReport(reportId, controller.signal);
 
-      if (requestId !== openReportRequestIdRef.current) return;
+      if (
+        requestId !== openReportRequestIdRef.current ||
+        accessLockedRef.current ||
+        trialExpired
+      ) {
+        return;
+      }
 
       setSelectedReport(current);
 
@@ -796,7 +884,13 @@ export default function Dashboard() {
       if (prev?.id) {
         const previous = await _fetchReport(prev.id, controller.signal);
 
-        if (requestId !== openReportRequestIdRef.current) return;
+        if (
+          requestId !== openReportRequestIdRef.current ||
+          accessLockedRef.current ||
+          trialExpired
+        ) {
+          return;
+        }
 
         setComparisonReport(previous);
       } else {
@@ -806,10 +900,33 @@ export default function Dashboard() {
       if (err?.name === "AbortError" && requestId === openReportRequestIdRef.current) {
         setReportOpenError("Opening this report timed out. Please try again.");
       } else if (requestId === openReportRequestIdRef.current) {
+        const message =
+          err instanceof Error ? err.message : "Unable to open this report";
+        const status = err?.status;
+
+        if (
+          /free trial has ended/i.test(message) ||
+          /choose a paid plan/i.test(message) ||
+          /trial.*ended/i.test(message)
+        ) {
+          accessLockedRef.current = true;
+          setTrialExpired(true);
+          setUserPlan("free");
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setNewAnalysisMode(false);
+          setFile(null);
+          setShowUpgrade(true);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+          return;
+        }
+
         console.error("Failed to open report:", err);
-        setReportOpenError(
-          err instanceof Error ? err.message : "Unable to open this report"
-        );
+        setReportOpenError(message);
       }
     } finally {
       window.clearTimeout(openTimeoutId);
@@ -822,73 +939,156 @@ export default function Dashboard() {
   };
 
   const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
-    if (usageLoaded && userPlan === "free") {
+    if (
+      !usageLoaded ||
+      trialExpired ||
+      accessLockedRef.current ||
+      userPlan === "free"
+    ) {
       setShowUpgrade(true);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       return;
     }
 
     const f = e.target.files?.[0];
-    if (f?.name.endsWith(".csv")) setFile(f);
-    else alert("Please select a CSV file");
+
+    if (f?.name.toLowerCase().endsWith(".csv")) {
+      setNewAnalysisMode(true);
+      setFile(f);
+    } else {
+      alert("Please select a CSV file");
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
   };
-      
+
   const analyzeFile = async () => {
     if (!file || !userId) return;
 
-    if (!usageLoaded || userPlan === "free") {
+    // Frontend guard for UX. Backend is still the authoritative access control.
+    if (
+      !usageLoaded ||
+      trialExpired ||
+      accessLockedRef.current ||
+      userPlan === "free"
+    ) {
       setShowUpgrade(true);
+      setFile(null);
+      setNewAnalysisMode(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       return;
     }
 
     setAnalyzing(true);
+
     try {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("user_id", userId);
-  
-      // 2 minute timeout — ML analysis can take 60-90 seconds
+
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 120000);
-  
+      const timeout = window.setTimeout(() => controller.abort(), 120000);
+
       let res: Response;
+
       try {
         res = await fetch(`${API_BASE}/analyze/`, {
           method: "POST",
           body: fd,
           signal: controller.signal,
         });
-        clearTimeout(timeout);
+        window.clearTimeout(timeout);
       } catch (err: any) {
-        clearTimeout(timeout);
-        if (err.name === "AbortError") {
-          // Analysis may have completed on backend — just refresh
+        window.clearTimeout(timeout);
+
+        if (err?.name === "AbortError") {
           await loadDashboard(userId);
           setFile(null);
           setNewAnalysisMode(false);
+
+          if (trialExpired || accessLockedRef.current) {
+            setSelectedReport(null);
+            setComparisonReport(null);
+          }
+
           return;
         }
+
         throw err;
       }
-  
+
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.detail || "Upload failed");
+        const detail =
+          typeof errData?.detail === "string"
+            ? errData.detail
+            : errData?.detail?.message || "Upload failed";
+
+        if (
+          res.status === 403 &&
+          (
+            /free trial has ended/i.test(detail) ||
+            /choose a paid plan/i.test(detail) ||
+            /trial.*ended/i.test(detail)
+          )
+        ) {
+          accessLockedRef.current = true;
+          setTrialExpired(true);
+          setUserPlan("free");
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setReportOpenError("");
+          setNewAnalysisMode(false);
+          setFile(null);
+          setShowUpgrade(true);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+
+          return;
+        }
+
+        if (res.status === 403 && /limit_reached/i.test(detail)) {
+          setShowUpgrade(true);
+          setFile(null);
+          setNewAnalysisMode(false);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+
+          return;
+        }
+
+        throw new Error(detail);
       }
-  
+
       setFile(null);
       setNewAnalysisMode(false);
       await loadDashboard(userId);
-  
     } catch (err: any) {
       console.error(err);
-      alert(`Analysis failed: ${err.message}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`);
+      alert(
+        `Analysis failed: ${err.message}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`
+      );
     } finally {
       setAnalyzing(false);
     }
   };
 
   const connectShopify = () => {
+    if (trialExpired || accessLockedRef.current || userPlan === "free") {
+      setShowUpgrade(true);
+      return;
+    }
+
     const shop = getValidShop();
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
     window.location.assign(
@@ -897,6 +1097,16 @@ export default function Dashboard() {
 };
 
   const handleSync = async () => {
+    if (
+      !usageLoaded ||
+      trialExpired ||
+      accessLockedRef.current ||
+      userPlan !== "pro"
+    ) {
+      setShowUpgrade(true);
+      return;
+    }
+
     const shop = getValidShop() || stores[0]?.shop || null;
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
     setSyncing(true); setSyncMessage("Starting sync...");
@@ -955,38 +1165,46 @@ export default function Dashboard() {
   };
 
 
-  // Auto-open the latest report only after the report list has been
-  // successfully committed to state.
+  // Expiry is authoritative in the UI. Once the trial ends, invalidate
+  // report requests and clear anything that may already be rendered.
   useEffect(() => {
-    // Do not auto-open the latest saved report while the user is creating a new one.
-    if (
-      usageLoaded &&
-      userPlan !== "free" &&
-      !newAnalysisMode &&
-      !reportsLoading &&
-      !reportsError &&
-      reports.length > 0 &&
-      !selectedReport
-    ) {
-      void openReport(reports[0].id, reports);
-    }
-  }, [
-    reports,
-    reportsLoading,
-    reportsError,
-    selectedReport,
-    newAnalysisMode,
-    usageLoaded,
-    userPlan,
-  ]);
+    if (!trialExpired) return;
 
-useEffect(() => {
-  const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
-  ping();
-  const interval = setInterval(ping, 5 * 60 * 1000);
-  return () => clearInterval(interval);
-}, []);
-  // Auth
+    accessLockedRef.current = true;
+    reportsRequestIdRef.current += 1;
+    openReportRequestIdRef.current += 1;
+
+    reportsAbortRef.current?.abort();
+    openReportAbortRef.current?.abort();
+
+    setSelectedReport(null);
+    setComparisonReport(null);
+    setReports([]);
+    setReportsLoading(false);
+    setReportsError("");
+    setReportOpenError("");
+    setNewAnalysisMode(false);
+    setFile(null);
+    setAnalyzing(false);
+    setSyncing(false);
+    setSyncMessage("");
+    setShowUpgrade(true);
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }, [trialExpired]);
+
+  // Deliberately do not auto-open the latest saved report.
+  // Users open reports explicitly from the sidebar.
+
+  useEffect(() => {
+    const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
+    ping();
+    const interval = setInterval(ping, 5 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     let loadingData = false;
@@ -1075,9 +1293,16 @@ useEffect(() => {
   
       {/* SIDEBAR */}
       <ReportsSidebar
-        reports={usageLoaded && userPlan !== "free" ? reports : []}
-        reportsLoading={!usageLoaded || (userPlan !== "free" && reportsLoading)}
-        reportsError={usageLoaded && userPlan !== "free" ? reportsError : ""}
+        reports={usageLoaded && !trialExpired && userPlan !== "free" ? reports : []}
+        reportsLoading={
+          !usageLoaded ||
+          (!trialExpired && userPlan !== "free" && reportsLoading)
+        }
+        reportsError={
+          usageLoaded && !trialExpired && userPlan !== "free"
+            ? reportsError
+            : ""
+        }
         onRetryReports={() => {
           if (userId) void loadReports(userId);
         }}
@@ -1157,7 +1382,7 @@ useEffect(() => {
             </div>
         
             {/* New Analysis */}
-            {usageLoaded && userPlan !== "free" && selectedReport && (
+            {usageLoaded && !trialExpired && userPlan !== "free" && selectedReport && (
               <button
                 onClick={() => {
                   openReportAbortRef.current?.abort();
@@ -1185,6 +1410,7 @@ useEffect(() => {
               />
             )}     
             {/* CSV upload */}
+            {usageLoaded && !trialExpired && userPlan !== "free" && (
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
                 <UploadCloud size={13} />
@@ -1211,6 +1437,7 @@ useEffect(() => {
                 </button>
               )}
             </div>
+            )}
         
             {/* Logout */}
             <button
@@ -1319,7 +1546,7 @@ useEffect(() => {
                 </button>
               )}
             </div>
-          ) : userPlan === "free" ? (
+          ) : trialExpired || userPlan === "free" ? (
             <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
           ) : reportsLoading && reports.length === 0 ? (
             <DashboardSkeleton />
@@ -1355,27 +1582,40 @@ useEffect(() => {
               hasStore={hasConnectedStore}
             />
           ) : !selectedReport ? (
-            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center">
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
               {reportOpenError ? (
                 <>
                   <p className="text-red-300 text-sm mb-4">{reportOpenError}</p>
                   <button
                     onClick={() => {
                       setReportOpenError("");
-                      void openReport(reports[0]?.id, reports);
+                      if (reports[0]?.id) {
+                        void openReport(reports[0].id, reports);
+                      }
                     }}
                     className="px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
                   >
-                    Retry report
+                    Open report
                   </button>
                 </>
-              ) : (
+              ) : reports.length > 0 ? (
                 <>
-                  <Loader2 size={28} className="text-indigo-400 animate-spin mb-4" />
-                  <p className="text-slate-400 text-sm">
-                    Opening your latest report…
+                  <div className="w-16 h-16 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mb-5">
+                    <Activity size={28} className="text-indigo-400" />
+                  </div>
+                  <h3 className="text-xl font-black text-white mb-2">
+                    Select a report
+                  </h3>
+                  <p className="text-slate-500 text-sm max-w-sm">
+                    Choose a report from the sidebar to open its full business intelligence view.
                   </p>
                 </>
+              ) : (
+                <EmptyState
+                  onConnect={connectShopify}
+                  onFileSelect={handleFileSelect}
+                  hasStore={hasConnectedStore}
+                />
               )}
             </div>          ) : (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
