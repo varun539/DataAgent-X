@@ -202,7 +202,7 @@ app.add_middleware(
 )
 
 
-@app.add_exception_handler(
+app.add_exception_handler(
     RateLimitExceeded,
     lambda request, exc: JSONResponse(
         status_code=429,
