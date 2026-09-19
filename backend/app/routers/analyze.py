@@ -17,9 +17,10 @@ import io
 import logging
 
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
 from app.core.supabase import get_supabase_admin
+from app.core.auth import get_current_user_id
 from app.services.analyzer import analyze_dataframe
 from app.routers.billing import check_usage_limit, increment_usage
 
@@ -298,8 +299,36 @@ async def analyze_csv(
     request: Request,
     file: UploadFile = File(...),
     mode: str = Form("revenue"),
-    user_id: str = Form("anonymous"),
+    current_user_id: str = Depends(get_current_user_id),
 ):
+    # Trust only the authenticated Supabase identity.
+    # A client-supplied user_id must never control account access.
+    user_id = current_user_id
+
+    # Server-side access gate: expired trials are hard-locked here,
+    # before any analysis work, so frontend restrictions cannot be bypassed.
+    usage = check_usage_limit(user_id)
+    plan = usage.get("plan", "free")
+
+    if not usage.get("allowed", False):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": (
+                    "trial_expired"
+                    if usage.get("trial_expired")
+                    else "limit_reached"
+                ),
+                "plan": plan,
+                "used": usage.get("used", 0),
+                "limit": usage.get("limit", 0),
+                "trial_expired": bool(usage.get("trial_expired", False)),
+                "message": usage.get(
+                    "message",
+                    "Your account cannot run analysis. Please choose a paid plan to continue.",
+                ),
+            },
+        )
     # ── File type validation ─────────────────
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files are allowed")
@@ -329,27 +358,6 @@ async def analyze_csv(
     identifier_type, identifier_quality = _detect_identifier_type(df_raw)
     logger.info("Identifier detected: type=%s quality=%s", identifier_type, identifier_quality)
 
-    # ── Usage gate ───────────────────────────
-    plan = "free"
-    if user_id != "anonymous":
-        usage = check_usage_limit(user_id)
-        plan  = usage.get("plan", "free")
-
-        if not usage["allowed"]:
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "error":   "limit_reached",
-                    "plan":    plan,
-                    "used":    usage["used"],
-                    "limit":   usage["limit"],
-                    "message": (
-                        f"You've used {usage['used']}/{usage['limit']} analyses. "
-                        "Upgrade to continue."
-                    ),
-                },
-            )
-
     # ── Run ML analysis ──────────────────────
     try:
         result = await analyze_dataframe(
@@ -370,8 +378,7 @@ async def analyze_csv(
     result["total_rows"]         = len(df_raw)
 
     # ── Increment usage ──────────────────────
-    if user_id != "anonymous":
-        increment_usage(user_id)
+    increment_usage(user_id)
 
     # ── Apply plan feature gates ─────────────
     result = _apply_plan_gates(result, plan)
@@ -392,7 +399,7 @@ async def analyze_csv(
 
     # ── Compare with previous report ─────────
     # Tags customers: won_back / still_at_risk / newly_at_risk
-    if user_id != "anonymous" and plan in ("trial", "starter", "pro"):
+    if plan in ("trial", "starter", "pro"):
         try:
             supabase = get_supabase_admin()
             result = await _compare_with_previous(user_id, result, supabase)
@@ -401,7 +408,7 @@ async def analyze_csv(
 
     # ── Instant churn alert ──────────────────
     # Fire and forget — doesn't block response
-    if user_id != "anonymous" and plan in ("trial", "starter", "pro"):
+    if plan in ("trial", "starter", "pro"):
 
         try:
             import asyncio
@@ -419,13 +426,27 @@ async def analyze_csv(
 # ─────────────────────────────────────────────
 
 @router.get("/reports")
-async def list_reports(user_id: str, limit: int = 20):
+async def list_reports(
+    limit: int = 20,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    # Expired free-trial users cannot retrieve report history directly.
+    access = check_usage_limit(current_user_id)
+    if access.get("trial_expired") and access.get("plan") == "free":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired",
+                "message": "Your free trial has ended. Choose a paid plan to view reports.",
+            },
+        )
+
     try:
         supabase = get_supabase_admin()
         resp = (
             supabase.table("reports")
             .select("id, shop, report_type, created_at, report_data")
-            .eq("user_id", user_id)
+            .eq("user_id", current_user_id)
             .order("created_at", desc=True)
             .limit(limit)
             .execute()
@@ -470,13 +491,28 @@ async def list_reports(user_id: str, limit: int = 20):
 # ─────────────────────────────────────────────
 
 @router.get("/report/{report_id}")
-async def get_report(report_id: str):
+async def get_report(
+    report_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    # Expired free-trial users cannot open existing reports directly by ID.
+    access = check_usage_limit(current_user_id)
+    if access.get("trial_expired") and access.get("plan") == "free":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired",
+                "message": "Your free trial has ended. Choose a paid plan to view reports.",
+            },
+        )
+
     try:
         supabase = get_supabase_admin()
         resp = (
             supabase.table("reports")
             .select("*")
             .eq("id", report_id)
+            .eq("user_id", current_user_id)
             .limit(1)
             .execute()
         )
@@ -504,8 +540,14 @@ async def get_report(report_id: str):
 # ─────────────────────────────────────────────
 
 @router.get("/usage/{user_id}")
-async def get_usage(user_id: str):
+async def get_usage(
+    user_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
     from app.routers.billing import _is_in_trial, _get_trial_days_left
+
+    if user_id != current_user_id:
+        raise HTTPException(status_code=403, detail="Access denied")
 
     try:
         supabase = get_supabase_admin()
@@ -551,30 +593,23 @@ async def get_usage(user_id: str):
         in_trial  = _is_in_trial(trial_start)
         days_left = _get_trial_days_left(trial_start) if in_trial else 0
 
+        trial_expired = (not in_trial) and plan == "free"
+
         return {
             "user_id":         user_id,
-
-             "plan":            plan,
+            "plan":            plan,
             "analyses_used":   row.get("analyses_used", 0),
             "analyses_limit":  row.get("analyses_limit", 3),
             "plan_features":   _get_plan_features(plan),
             "trial":           in_trial,
             "trial_days_left": days_left,
-            "trial_expired":   (not in_trial) and plan == "free",
+            "trial_expired":   trial_expired,
+            "can_analyze":     not trial_expired,
         }
 
     except Exception as exc:
-        logger.warning("Usage fetch failed: %s", exc)
-        return {
-            "user_id":         user_id,
-            "plan":            "free",
-            "analyses_used":   0,
-            "analyses_limit":  3,
-            "plan_features":   _get_plan_features("free"),
-            "trial":           False,
-            "trial_days_left": 0,
-            "trial_expired":   False,
-
-
-}
-
+        logger.exception("Usage fetch failed: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to verify account access",
+        )
