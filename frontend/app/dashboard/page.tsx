@@ -1,5 +1,5 @@
-"use client";
 
+"use client";
 import {
   useEffect, useState, useRef,
   type ChangeEvent, type ReactNode,
@@ -412,7 +412,6 @@ export default function Dashboard() {
   const [selectedReport,   setSelectedReport]  = useState<AnalysisResult | null>(null);
   const [comparisonReport, setComparisonReport]= useState<AnalysisResult | null>(null);
   const [file,             setFile]            = useState<File | null>(null);
-  const [dashboardLoading, setDashboardLoading] = useState(true);
   const [reportOpenError,  setReportOpenError]  = useState("");
   const [billingActivating, setBillingActivating] = useState(false);
   const [billingActivationMessage, setBillingActivationMessage] = useState("");
@@ -561,8 +560,9 @@ export default function Dashboard() {
     setReportsLoading(false);
   };
 
-  const _fetchUsage = async (uid: string) => {
+  const _fetchUsage = async (uid: string, signal?: AbortSignal) => {
     const res = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
+      signal,
       cache: "no-store",
       headers: { Accept: "application/json" },
     });
@@ -613,8 +613,11 @@ export default function Dashboard() {
           await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
         }
 
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+
         try {
-          const u = await _fetchUsage(uid);
+          const u = await _fetchUsage(uid, controller.signal);
           lastUsage = u;
           const plan = applyUsage(u);
 
@@ -646,10 +649,14 @@ export default function Dashboard() {
           if (!activationRequired) {
             setUsageError(
               err instanceof Error
-                ? err.message
+                ? err.name === "AbortError"
+                  ? "Account access request timed out"
+                  : err.message
                 : "Unable to load account access"
             );
           }
+        } finally {
+          window.clearTimeout(timeoutId);
         }
       }
 
@@ -658,8 +665,6 @@ export default function Dashboard() {
         setBillingActivationMessage(
           "Payment received — we're still confirming your subscription. Please refresh in a moment."
         );
-        // Never turn a just-completed checkout into a misleading
-        // "trial expired" paywall while webhook activation is pending.
         setShowUpgrade(false);
       } else if (lastUsage?.trial_expired && !lastUsage?.trial) {
         setShowUpgrade(true);
@@ -673,28 +678,29 @@ export default function Dashboard() {
 
   const loadDashboard = async (uid: string) => {
     if (!uid) return;
-    setDashboardLoading(true);
+    // Do not block dashboard data on a second Supabase session lookup.
+    // Billing initialization is best-effort and runs independently.
+    void supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        if (!session?.access_token) return;
+        return fetch(`${API_BASE}/billing/init-user`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        });
+      })
+      .catch((err) => {
+        console.warn("Billing initialization skipped:", err);
+      });
 
-    // Ensure the usage row exists. The backend derives identity from the JWT.
-    const {
-      data: { session },
-    } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-
-    if (session?.access_token) {
-      fetch(`${API_BASE}/billing/init-user`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-      }).catch(() => {});
-    }
-
-    // Reports are primary dashboard data and are independent of Shopify.
+    // Reports and usage are independent. Start both immediately.
     const reportsPromise = loadReports(uid);
+    const usagePromise = loadUsage(uid);
 
-    // Stores load in the background. A slow/failing Shopify endpoint cannot
-    // keep the report sidebar or main dashboard in a loading state.
+    // Shopify is deliberately background-only and cannot block dashboard readiness.
     const storeController = new AbortController();
     const storeTimeoutId = window.setTimeout(
       () => storeController.abort(),
@@ -723,16 +729,14 @@ export default function Dashboard() {
       })
       .finally(() => window.clearTimeout(storeTimeoutId));
 
-    try {
-      // Initial dashboard readiness depends on reports + usage only.
-      await reportsPromise;
-      await loadUsage(uid);
-    } catch (err) {
-      console.error("Dashboard load failed:", err);
-    } finally {
-      setDashboardLoading(false);
-    }
-
+    // The shell is already visible. Do not make the entire page wait on remote data.
+    // ReportsSidebar and the content area each render their own loading/error states.
+    void reportsPromise.catch((err) => {
+      console.warn("Reports load failed:", err);
+    });
+    void usagePromise.catch((err) => {
+      console.warn("Usage load failed:", err);
+    });
     void storesPromise;
   };
 
@@ -745,6 +749,7 @@ export default function Dashboard() {
     openReportAbortRef.current?.abort();
     const controller = new AbortController();
     openReportAbortRef.current = controller;
+    const openTimeoutId = window.setTimeout(() => controller.abort(), 15000);
 
     setReportOpenError("");
 
@@ -781,12 +786,16 @@ export default function Dashboard() {
         setComparisonReport(null);
       }
     } catch (err: any) {
-      if (err?.name !== "AbortError" && requestId === openReportRequestIdRef.current) {
+      if (err?.name === "AbortError" && requestId === openReportRequestIdRef.current) {
+        setReportOpenError("Opening this report timed out. Please try again.");
+      } else if (requestId === openReportRequestIdRef.current) {
         console.error("Failed to open report:", err);
         setReportOpenError(
           err instanceof Error ? err.message : "Unable to open this report"
         );
       }
+    } finally {
+      window.clearTimeout(openTimeoutId);
     }
   };
 
@@ -1210,9 +1219,25 @@ useEffect(() => {
 
         {/* ── CONTENT ── */}
         <div className="p-4 lg:p-8 max-w-7xl mx-auto pb-8">
-          {dashboardLoading && !selectedReport && reports.length === 0 ? (
+          {reportsLoading && reports.length === 0 ? (
             <DashboardSkeleton />
 
+          ) : !selectedReport && reports.length === 0 && reportsError ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
+              <div className="w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center mb-5">
+                <AlertTriangle size={28} className="text-red-400" />
+              </div>
+              <h3 className="text-xl font-black text-white mb-2">Reports could not be loaded</h3>
+              <p className="text-slate-500 text-sm max-w-md mb-5">{reportsError}</p>
+              <button
+                onClick={() => {
+                  if (userId) void loadReports(userId);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+              >
+                Retry reports
+              </button>
+            </div>
           ) : !selectedReport && reports.length === 0 ? (
             <EmptyState
               onConnect={connectShopify}
