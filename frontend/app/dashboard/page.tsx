@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  useEffect, useState,
+  useEffect, useState, useRef,
   type ChangeEvent, type ReactNode,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -405,6 +405,8 @@ export default function Dashboard() {
   const [checkingSession, setCheckingSession] = useState(true);
   const [user,             setUser]            = useState<any>(null);
   const [reports,          setReports]         = useState<ReportMeta[]>([]);
+  const [reportsLoading,   setReportsLoading]  = useState(false);
+  const [reportsError,     setReportsError]    = useState("");
   const [selectedReport,   setSelectedReport]  = useState<AnalysisResult | null>(null);
   const [comparisonReport, setComparisonReport]= useState<AnalysisResult | null>(null);
   const [file,             setFile]            = useState<File | null>(null);
@@ -439,13 +441,34 @@ export default function Dashboard() {
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
 
   // API helpers
+  // Report-list requests are isolated from store/usage requests.
+  // This prevents one slow endpoint from making the sidebar look empty.
+  const reportsRequestIdRef = useRef(0);
+  const reportsAbortRef = useRef<AbortController | null>(null);
+  const openReportRequestIdRef = useRef(0);
+  const openReportAbortRef = useRef<AbortController | null>(null);
+
   const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal) => {
     const res = await fetch(
       `${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`,
-      { signal }
+      {
+        signal,
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      }
     );
-    if (!res.ok) throw new Error("Failed to load reports");
-    return res.json();
+
+    if (!res.ok) {
+      throw new Error(`Failed to load reports (${res.status})`);
+    }
+
+    const data = await res.json();
+
+    if (!data || !Array.isArray(data.reports)) {
+      throw new Error("Invalid reports response");
+    }
+
+    return data as { reports: ReportMeta[] };
   };
 
   const _fetchReport = async (reportId: string, signal?: AbortSignal) => {
@@ -458,6 +481,75 @@ export default function Dashboard() {
     const res = await fetch(`${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`);
     if (!res.ok) throw new Error("Poll failed");
     return res.json();
+  };
+
+  const loadReports = async (uid: string) => {
+    if (!uid) return;
+
+    const requestId = ++reportsRequestIdRef.current;
+
+    // Cancel the previous report-list request so an older response cannot
+    // overwrite a newer successful one.
+    reportsAbortRef.current?.abort();
+
+    setReportsLoading(true);
+    setReportsError("");
+
+    let lastError: unknown = null;
+
+    // One bounded retry handles short transient network/API failures.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (requestId !== reportsRequestIdRef.current) return;
+
+      if (attempt > 0) {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        if (requestId !== reportsRequestIdRef.current) return;
+      }
+
+      // Each retry gets a fresh controller. A timed-out controller cannot
+      // be reused because AbortController stays aborted forever.
+      const controller = new AbortController();
+      reportsAbortRef.current = controller;
+      const timeoutId = window.setTimeout(
+        () => controller.abort(),
+        15000
+      );
+
+      try {
+        const data = await _fetchReports(uid, 20, controller.signal);
+
+        if (requestId !== reportsRequestIdRef.current) return;
+
+        setReports(data.reports);
+        setReportsError("");
+        return;
+      } catch (err: any) {
+        lastError = err;
+
+        if (requestId !== reportsRequestIdRef.current) return;
+
+        console.warn(
+          `Reports load attempt ${attempt + 1} failed:`,
+          err
+        );
+      } finally {
+        window.clearTimeout(timeoutId);
+
+        if (reportsAbortRef.current === controller) {
+          reportsAbortRef.current = null;
+        }
+      }
+    }
+
+    if (requestId !== reportsRequestIdRef.current) return;
+
+    // IMPORTANT: preserve the existing reports on a background refresh
+    // failure. Never turn a transient failure into "No reports yet".
+    setReportsError(
+      lastError instanceof Error
+        ? lastError.message
+        : "Unable to load reports"
+    );
   };
 
   const loadDashboard = async (uid: string) => {
@@ -480,43 +572,55 @@ export default function Dashboard() {
     }
 
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      // Reports and stores now have independent requests/timeouts.
+      const storeController = new AbortController();
+      const storeTimeoutId = window.setTimeout(
+        () => storeController.abort(),
+        12000
+      );
 
-      const [reps, storeRes] = await Promise.all([
-        _fetchReports(uid, 20, controller.signal).catch((err) => {
-          console.warn("Failed loading reports list:", err);
-          return { reports: [] };
-        }),
-        fetch(`${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`, {
-          signal: controller.signal,
-        }).catch((err) => {
+      const reportsPromise = loadReports(uid);
+
+      const storesPromise = fetch(
+        `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
+        {
+          signal: storeController.signal,
+          cache: "no-store",
+          headers: { Accept: "application/json" },
+        }
+      )
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`Failed to load stores (${res.status})`);
+          return res.json();
+        })
+        .catch((err) => {
           console.warn("Failed loading stores:", err);
-          return { ok: false, json: async () => ({ stores: [] }) } as any;
-        }),
-      ]).finally(() => clearTimeout(timeoutId));
-  
-      const reportList = reps?.reports || [];
-      setReports(reportList);
+          return null;
+        })
+        .finally(() => window.clearTimeout(storeTimeoutId));
 
-      // Auto-select latest report if none selected
-      if (reportList.length > 0 && !selectedReport) {
-        openReport(reportList[0].id).catch(() => {});
-      }
-  
+      await Promise.all([reportsPromise, storesPromise]).then(([_, storeData]) => {
+        if (storeData && Array.isArray(storeData.stores)) {
+          setStores(storeData.stores);
+        }
+      });
+
       // ── Usage + Trial check ──
       try {
-        const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`);
+        const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
+          cache: "no-store",
+        });
+
         if (usageRes.ok) {
           const u = await usageRes.json();
           const effectivePlan = u.trial ? "pro" : u.plan;
           setUserPlan(effectivePlan);
           setPlanFeatures(u.plan_features || {});
-  
+
           if (u.trial && u.trial_days_left) {
             setTrialDaysLeft(u.trial_days_left);
           }
-  
+
           if (u.trial_expired && !u.trial) {
             setShowUpgrade(true);
           }
@@ -524,47 +628,69 @@ export default function Dashboard() {
       } catch (err) {
         console.warn("Usage fetch error:", err);
       }
-  
-      // ── Stores ──
-      if (storeRes && storeRes.ok) {
-        const s = await storeRes.json();
-        setStores(s.stores || []);
-      }
-  
+
     } catch (err) {
       console.error("Dashboard load failed:", err);
     } finally {
       setLoading(false);
     }
   };
-  
-  const openReport = async (reportId: string) => {
+
+  const openReport = async (
+    reportId: string,
+    reportListOverride?: ReportMeta[]
+  ) => {
+    const requestId = ++openReportRequestIdRef.current;
+
+    openReportAbortRef.current?.abort();
+    const controller = new AbortController();
+    openReportAbortRef.current = controller;
+
     setLoading(true);
+
     try {
-      const currentIndex = reports.findIndex(r => r.id === reportId);
-      const current      = await _fetchReport(reportId);
+      // Use the list that was actually fetched when auto-opening the first
+      // report. This avoids stale React state during the same refresh.
+      const listForComparison = reportListOverride || reports;
+      const currentIndex = listForComparison.findIndex(
+        r => r.id === reportId
+      );
+
+      const current = await _fetchReport(reportId, controller.signal);
+
+      if (requestId !== openReportRequestIdRef.current) return;
+
       setSelectedReport(current);
-  
-      // Use trial plan from state not from report
+
       if (current?.plan && current.plan !== "trial") {
         setUserPlan(current.plan);
       }
       if (current?.plan_features) {
         setPlanFeatures(current.plan_features);
       }
-  
-      const prev = reports[currentIndex + 1];
+
+      const prev = listForComparison[currentIndex + 1];
+
       if (prev?.id) {
-        setComparisonReport(await _fetchReport(prev.id));
+        const previous = await _fetchReport(prev.id, controller.signal);
+
+        if (requestId !== openReportRequestIdRef.current) return;
+
+        setComparisonReport(previous);
       } else {
         setComparisonReport(null);
       }
-    } catch (err) {
-      console.error("Failed to open report:", err);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        console.error("Failed to open report:", err);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === openReportRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
+
   const getValidShop = () => {
     const shop = shopDomain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
     return shop && shop.endsWith(".myshopify.com") ? shop : null;
@@ -680,6 +806,14 @@ export default function Dashboard() {
   };
 
 
+  // Auto-open the latest report only after the report list has been
+  // successfully committed to state.
+  useEffect(() => {
+    if (!reportsLoading && !reportsError && reports.length > 0 && !selectedReport) {
+      void openReport(reports[0].id, reports);
+    }
+  }, [reports, reportsLoading, reportsError, selectedReport]);
+
 useEffect(() => {
   const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
   ping();
@@ -776,6 +910,11 @@ useEffect(() => {
       {/* SIDEBAR */}
       <ReportsSidebar
         reports={reports}
+        reportsLoading={reportsLoading}
+        reportsError={reportsError}
+        onRetryReports={() => {
+          if (userId) void loadReports(userId);
+        }}
         selectedReport={selectedReport}
         openReport={openReport}
         hasConnectedStore={hasConnectedStore}
