@@ -242,7 +242,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
 
     Trial logic:
     - New user (< 7 days) → full Pro access, no card needed
-    - Trial expired + free plan → limited to 3 analyses
+    - Trial expired + free plan → fully locked until upgrade
     - Paid plan → plan limits apply
 
     NOTE:
@@ -283,6 +283,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": TRIAL_DAYS,
+                "trial_expired": False,
                 "message": (
                     f"🎉 You have {TRIAL_DAYS} days "
                     "of free Pro access!"
@@ -313,6 +314,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": limit,
                 "trial": False,
                 "trial_days_left": 0,
+                "trial_expired": False,
             }
 
         # Free plan but still in trial
@@ -324,6 +326,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": days_left,
+                "trial_expired": False,
                 "message": (
                     f"🎉 {days_left} days left in your free trial!"
                     if days_left > 1
@@ -331,30 +334,39 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 ),
             }
 
-        # Trial expired
+        # Trial expired → fully locked until the user chooses a paid plan.
         limit = row.get("analyses_limit", 3)
 
         return {
-            "allowed": used < limit,
+            "allowed": False,
             "plan": "free",
             "used": used,
             "limit": limit,
             "trial": False,
             "trial_days_left": 0,
             "trial_expired": True,
+            "message": (
+                "Your free trial has ended. "
+                "Choose a paid plan to continue."
+            ),
         }
 
     except Exception as exc:
-        logger.warning(
-            "Usage check failed: %s — allowing",
-            exc,
+        logger.exception(
+            "Usage check failed - denying analysis",
         )
 
         return {
-            "allowed": True,
+            "allowed": False,
             "plan": "unknown",
             "used": 0,
-            "limit": 999,
+            "limit": 0,
+            "trial": False,
+            "trial_expired": True,
+            "message": (
+                "Unable to verify account access. "
+                "Please try again."
+            ),
         }
 
 
@@ -1200,6 +1212,7 @@ async def lemonsqueezy_webhook(
         "order_created",
         "subscription_created",
         "subscription_payment_success",
+        "subscription_updated",
     ):
         if user_id and plan in PLAN_CONFIG:
             limit = PLAN_CONFIG[plan][
@@ -1215,25 +1228,70 @@ async def lemonsqueezy_webhook(
                     .get("id", "")
                 )
 
-                (
-                    sb.table("usage")
-                    .upsert(
-                        {
-                            "user_id": user_id,
-                            "plan": plan,
-                            "analyses_used": 0,
-                            "analyses_limit": limit,
-                            "stripe_customer_id": customer_id,
-                        },
-                        on_conflict="user_id",
+                usage_payload = {
+                    "user_id": user_id,
+                    "plan": plan,
+                    "analyses_limit": limit,
+                    "stripe_customer_id": customer_id,
+                }
+
+                # Initial activation starts a fresh paid usage cycle.
+                # Recurring payments/updates preserve the customer's
+                # current analyses_used counter instead of resetting it.
+                if event_name in (
+                    "order_created",
+                    "subscription_created",
+                ):
+                    usage_payload["analyses_used"] = 0
+
+                    (
+                        sb.table("usage")
+                        .upsert(
+                            usage_payload,
+                            on_conflict="user_id",
+                        )
+                        .execute()
                     )
-                    .execute()
-                )
+                else:
+                    existing_usage = (
+                        sb.table("usage")
+                        .select("user_id")
+                        .eq("user_id", user_id)
+                        .limit(1)
+                        .execute()
+                    )
+
+                    if existing_usage.data:
+                        (
+                            sb.table("usage")
+                            .update({
+                                "plan": plan,
+                                "analyses_limit": limit,
+                                "stripe_customer_id": customer_id,
+                            })
+                            .eq(
+                                "user_id",
+                                user_id,
+                            )
+                            .execute()
+                        )
+                    else:
+                        usage_payload["analyses_used"] = 0
+
+                        (
+                            sb.table("usage")
+                            .upsert(
+                                usage_payload,
+                                on_conflict="user_id",
+                            )
+                            .execute()
+                        )
 
                 logger.info(
-                    "✅ Upgraded: user=%s plan=%s",
+                    "✅ Upgraded/synced: user=%s plan=%s event=%s",
                     user_id,
                     plan,
+                    event_name,
                 )
 
             except Exception:
@@ -1726,12 +1784,26 @@ async def get_usage(
             else 0
         )
 
-        return {
-            "plan": (
-                "trial"
-                if in_trial
+        trial_expired = (
+            not in_trial
+            and plan not in (
+                "starter",
+                "pro",
+            )
+        )
+
+        effective_plan = (
+            "trial"
+            if in_trial
+            else (
+                "free"
+                if trial_expired
                 else plan
-            ),
+            )
+        )
+
+        return {
+            "plan": effective_plan,
             "analyses_used": used,
             "analyses_limit": (
                 999999
@@ -1741,10 +1813,21 @@ async def get_usage(
             "can_analyze": (
                 True
                 if in_trial
-                else used < limit
+                else (
+                    False
+                    if trial_expired
+                    else used < limit
+                )
             ),
             "trial": in_trial,
             "trial_days_left": days_left,
+            "trial_expired": trial_expired,
+            "message": (
+                "Your free trial has ended. "
+                "Choose a paid plan to continue."
+                if trial_expired
+                else None
+            ),
         }
 
     except Exception:
