@@ -304,7 +304,7 @@ export default function LoginPage() {
 
   const subheading = {
     login:
-      "Sign in to your AI-powered Shopify intelligence dashboard.",
+      "Sign in to your AI-powered Ecommerce intelligence dashboard.",
     signup:
       "Set up your AI analytics workspace in seconds.",
     forgot:
