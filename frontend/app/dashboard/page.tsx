@@ -1,5 +1,5 @@
-"use client";
 
+"use client";
 import {
   useEffect, useState, useRef,
   type ChangeEvent, type ReactNode,
@@ -372,8 +372,8 @@ function TrialExpiredWall({ onUpgradeClick }: { onUpgradeClick: () => void }) {
       </h3>
 
       <p className="text-slate-400 text-sm max-w-sm mb-8 leading-relaxed">
-        Your analysis is ready — but to see your revenue forecast, at-risk customers,
-        VIP tracking, and AI insights, you'll need to choose a plan.
+        Your free access has ended. New analyses and saved report details are locked
+        until you choose a paid plan.
       </p>
 
       <button
@@ -578,6 +578,8 @@ export default function Dashboard() {
 
   const applyUsage = (u: any) => {
     const effectivePlan = u?.trial ? "pro" : (u?.plan || "free");
+    const expiredFree = effectivePlan === "free" && u?.trial_expired === true;
+
     setUsageLoaded(true);
     setUsageError("");
     setUserPlan(effectivePlan);
@@ -587,6 +589,18 @@ export default function Dashboard() {
       setTrialDaysLeft(u.trial_days_left);
     } else {
       setTrialDaysLeft(null);
+    }
+
+    // Expired users must not keep an already-open report in memory.
+    if (expiredFree) {
+      setSelectedReport(null);
+      setComparisonReport(null);
+      setReports([]);
+      setReportsError("");
+      setNewAnalysisMode(false);
+      setFile(null);
+      setShowUpgrade(true);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
 
     return effectivePlan;
@@ -808,6 +822,12 @@ export default function Dashboard() {
   };
 
   const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    if (usageLoaded && userPlan === "free") {
+      setShowUpgrade(true);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
     const f = e.target.files?.[0];
     if (f?.name.endsWith(".csv")) setFile(f);
     else alert("Please select a CSV file");
@@ -815,6 +835,12 @@ export default function Dashboard() {
       
   const analyzeFile = async () => {
     if (!file || !userId) return;
+
+    if (!usageLoaded || userPlan === "free") {
+      setShowUpgrade(true);
+      return;
+    }
+
     setAnalyzing(true);
     try {
       const fd = new FormData();
@@ -934,6 +960,8 @@ export default function Dashboard() {
   useEffect(() => {
     // Do not auto-open the latest saved report while the user is creating a new one.
     if (
+      usageLoaded &&
+      userPlan !== "free" &&
       !newAnalysisMode &&
       !reportsLoading &&
       !reportsError &&
@@ -942,7 +970,15 @@ export default function Dashboard() {
     ) {
       void openReport(reports[0].id, reports);
     }
-  }, [reports, reportsLoading, reportsError, selectedReport, newAnalysisMode]);
+  }, [
+    reports,
+    reportsLoading,
+    reportsError,
+    selectedReport,
+    newAnalysisMode,
+    usageLoaded,
+    userPlan,
+  ]);
 
 useEffect(() => {
   const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
@@ -1039,9 +1075,9 @@ useEffect(() => {
   
       {/* SIDEBAR */}
       <ReportsSidebar
-        reports={reports}
-        reportsLoading={reportsLoading}
-        reportsError={reportsError}
+        reports={usageLoaded && userPlan !== "free" ? reports : []}
+        reportsLoading={!usageLoaded || (userPlan !== "free" && reportsLoading)}
+        reportsError={usageLoaded && userPlan !== "free" ? reportsError : ""}
         onRetryReports={() => {
           if (userId) void loadReports(userId);
         }}
@@ -1121,7 +1157,7 @@ useEffect(() => {
             </div>
         
             {/* New Analysis */}
-            {selectedReport && (
+            {usageLoaded && userPlan !== "free" && selectedReport && (
               <button
                 onClick={() => {
                   openReportAbortRef.current?.abort();
@@ -1244,9 +1280,49 @@ useEffect(() => {
 
         {/* ── CONTENT ── */}
         <div className="p-4 lg:p-8 max-w-7xl mx-auto pb-8">
-          {reportsLoading && reports.length === 0 ? (
+          {!usageLoaded ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
+              <Loader2 size={28} className="text-indigo-400 animate-spin mb-4" />
+              <p className="text-slate-400 text-sm">
+                {usageError || "Loading your account access…"}
+              </p>
+              {usageError && (
+                <button
+                  onClick={() => {
+                    if (userId) void loadUsage(userId);
+                  }}
+                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          ) : upgraded && (billingActivating || billingActivationMessage) ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-5">
+                <Loader2 size={28} className="text-emerald-400 animate-spin" />
+              </div>
+              <h3 className="text-xl font-black text-white mb-2">
+                Activating your {upgradedPlan === "pro" ? "Pro" : "Starter"} plan
+              </h3>
+              <p className="text-slate-400 text-sm max-w-sm leading-relaxed">
+                {billingActivationMessage || "Confirming your payment…"}
+              </p>
+              {!billingActivating && (
+                <button
+                  onClick={() => {
+                    if (userId) void loadUsage(userId);
+                  }}
+                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+                >
+                  Check again
+                </button>
+              )}
+            </div>
+          ) : userPlan === "free" ? (
+            <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
+          ) : reportsLoading && reports.length === 0 ? (
             <DashboardSkeleton />
-
           ) : !selectedReport && reports.length === 0 && reportsError ? (
             <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
               <div className="w-16 h-16 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center mb-5">
@@ -1301,49 +1377,7 @@ useEffect(() => {
                   </p>
                 </>
               )}
-            </div>
-          ) : !usageLoaded ? (
-            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
-              <Loader2 size={28} className="text-indigo-400 animate-spin mb-4" />
-              <p className="text-slate-400 text-sm">
-                {usageError || "Loading your account access…"}
-              </p>
-              {usageError && (
-                <button
-                  onClick={() => {
-                    if (userId) void loadUsage(userId);
-                  }}
-                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          ) : upgraded && (billingActivating || billingActivationMessage) ? (
-            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
-              <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-5">
-                <Loader2 size={28} className="text-emerald-400 animate-spin" />
-              </div>
-              <h3 className="text-xl font-black text-white mb-2">
-                Activating your {upgradedPlan === "pro" ? "Pro" : "Starter"} plan
-              </h3>
-              <p className="text-slate-400 text-sm max-w-sm leading-relaxed">
-                {billingActivationMessage || "Confirming your payment…"}
-              </p>
-              {!billingActivating && (
-                <button
-                  onClick={() => {
-                    if (userId) void loadUsage(userId);
-                  }}
-                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
-                >
-                  Check again
-                </button>
-              )}
-            </div>
-          ) : userPlan === "free" ? (
-            <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
-          ) : (
+            </div>          ) : (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
               {/* 1. Executive Summary */}
