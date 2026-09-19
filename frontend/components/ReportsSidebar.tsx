@@ -1,5 +1,5 @@
-"use client";
 
+"use client";
 import { motion } from "framer-motion";
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Store,
 } from "lucide-react";
+import Link from "next/link";
 
 interface ReportMeta {
   id: string;
@@ -66,6 +67,107 @@ function formatReportTime(value: string) {
   });
 }
 
+function reportDisplayName(report: ReportMeta) {
+  const shop = String(report.shop || "").trim();
+
+  if (!shop || shop.toLowerCase() === "upload") {
+    return "CSV Upload";
+  }
+
+  return shop;
+}
+
+function reportTypeName(report: ReportMeta) {
+  const type = String(report.report_type || "").trim();
+
+  if (!type || type.toLowerCase() === "csv_upload") {
+    return "CSV Analysis";
+  }
+
+  return type
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function getReportTheme(health?: number, index = 0) {
+  const score = typeof health === "number" ? Number(health) : null;
+
+  if (score !== null && score >= 90) {
+    return {
+      card: "bg-emerald-500/[0.055] border-emerald-400/15 hover:border-emerald-400/30",
+      selected: "bg-emerald-500/[0.11] border-emerald-400/35",
+      accent: "bg-emerald-400",
+      iconBg: "bg-emerald-400/10 border-emerald-400/15",
+      icon: "text-emerald-300",
+      healthBg: "bg-emerald-400/10 border-emerald-400/15",
+      healthText: "text-emerald-300",
+      dateText: "text-emerald-100/45",
+    };
+  }
+
+  if (score !== null && score >= 75) {
+    return {
+      card: "bg-cyan-500/[0.05] border-cyan-400/15 hover:border-cyan-400/30",
+      selected: "bg-cyan-500/[0.10] border-cyan-400/35",
+      accent: "bg-cyan-400",
+      iconBg: "bg-cyan-400/10 border-cyan-400/15",
+      icon: "text-cyan-300",
+      healthBg: "bg-cyan-400/10 border-cyan-400/15",
+      healthText: "text-cyan-300",
+      dateText: "text-cyan-100/45",
+    };
+  }
+
+  if (score !== null) {
+    return {
+      card: "bg-amber-500/[0.055] border-amber-400/15 hover:border-amber-400/30",
+      selected: "bg-amber-500/[0.10] border-amber-400/35",
+      accent: "bg-amber-400",
+      iconBg: "bg-amber-400/10 border-amber-400/15",
+      icon: "text-amber-300",
+      healthBg: "bg-amber-400/10 border-amber-400/15",
+      healthText: "text-amber-300",
+      dateText: "text-amber-100/45",
+    };
+  }
+
+  // Keep cards visually varied even when an old report has no health score.
+  const fallbackThemes = [
+    {
+      card: "bg-violet-500/[0.05] border-violet-400/15 hover:border-violet-400/30",
+      selected: "bg-violet-500/[0.10] border-violet-400/35",
+      accent: "bg-violet-400",
+      iconBg: "bg-violet-400/10 border-violet-400/15",
+      icon: "text-violet-300",
+      healthBg: "bg-violet-400/10 border-violet-400/15",
+      healthText: "text-violet-300",
+      dateText: "text-violet-100/45",
+    },
+    {
+      card: "bg-fuchsia-500/[0.05] border-fuchsia-400/15 hover:border-fuchsia-400/30",
+      selected: "bg-fuchsia-500/[0.10] border-fuchsia-400/35",
+      accent: "bg-fuchsia-400",
+      iconBg: "bg-fuchsia-400/10 border-fuchsia-400/15",
+      icon: "text-fuchsia-300",
+      healthBg: "bg-fuchsia-400/10 border-fuchsia-400/15",
+      healthText: "text-fuchsia-300",
+      dateText: "text-fuchsia-100/45",
+    },
+    {
+      card: "bg-indigo-500/[0.05] border-indigo-400/15 hover:border-indigo-400/30",
+      selected: "bg-indigo-500/[0.10] border-indigo-400/35",
+      accent: "bg-indigo-400",
+      iconBg: "bg-indigo-400/10 border-indigo-400/15",
+      icon: "text-indigo-300",
+      healthBg: "bg-indigo-400/10 border-indigo-400/15",
+      healthText: "text-indigo-300",
+      dateText: "text-indigo-100/45",
+    },
+  ];
+
+  return fallbackThemes[index % fallbackThemes.length];
+}
+
 export default function ReportsSidebar({
   reports,
   reportsLoading = false,
@@ -81,27 +183,32 @@ export default function ReportsSidebar({
       {/* Header */}
       <div className="px-5 pt-5 pb-4 border-b border-white/[0.06]">
         <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
-                <FileBarChart2 size={16} className="text-indigo-400" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm font-black text-white truncate">
-                  DataAgent X
-                </h2>
-                <p className="text-[10px] text-slate-600 uppercase tracking-widest font-bold">
-                  Reports
-                </p>
-              </div>
+          {/* Brand = go back out of Reports/dashboard */}
+          <Link
+            href="/"
+            aria-label="Go to DataAgent X home"
+            className="min-w-0 flex items-center gap-2 rounded-xl -ml-2 px-2 py-1.5 hover:bg-white/[0.04] transition-colors group"
+          >
+            <div className="w-8 h-8 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center group-hover:bg-indigo-500/15 group-hover:border-indigo-400/30 transition-colors">
+              <FileBarChart2 size={16} className="text-indigo-400 group-hover:text-indigo-300" />
             </div>
-          </div>
+
+            <div className="min-w-0">
+              <h2 className="text-sm font-black text-white truncate group-hover:text-indigo-100 transition-colors">
+                DataAgent X
+              </h2>
+              <p className="text-[10px] text-slate-600 uppercase tracking-widest font-bold">
+                Reports
+              </p>
+            </div>
+          </Link>
 
           <button
             type="button"
             onClick={handleLogout}
             title="Log out"
-            className="p-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-500 hover:text-red-400 hover:border-red-500/20 transition-colors"
+            aria-label="Log out"
+            className="shrink-0 p-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-500 hover:text-red-400 hover:bg-red-500/[0.06] hover:border-red-500/25 transition-colors"
           >
             <LogOut size={14} />
           </button>
@@ -148,8 +255,7 @@ export default function ReportsSidebar({
           </div>
         )}
 
-        {/* Explicit error state.
-            Existing reports stay visible if a background refresh failed. */}
+        {/* Explicit error state */}
         {!reportsLoading && reportsError && reports.length === 0 && (
           <div className="rounded-2xl border border-red-500/15 bg-red-500/[0.05] p-4">
             <div className="flex items-start gap-3">
@@ -222,11 +328,13 @@ export default function ReportsSidebar({
 
         {/* Report cards */}
         {reports.length > 0 && (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {reports.map((report, index) => {
               const isSelected =
                 selectedReport?.session_id === report.id ||
                 (selectedReport as any)?.id === report.id;
+
+              const theme = getReportTheme(report.health_score, index);
 
               return (
                 <motion.button
@@ -234,52 +342,69 @@ export default function ReportsSidebar({
                   type="button"
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.15, delay: Math.min(index, 8) * 0.02 }}
+                  transition={{
+                    duration: 0.15,
+                    delay: Math.min(index, 8) * 0.02,
+                  }}
                   onClick={() => openReport(report.id)}
-                  className={`w-full text-left rounded-2xl border p-3.5 transition-all group ${
-                    isSelected
-                      ? "bg-indigo-500/[0.09] border-indigo-500/25"
-                      : "bg-white/[0.02] border-white/[0.05] hover:bg-white/[0.04] hover:border-white/[0.09]"
+                  className={`relative w-full overflow-hidden text-left rounded-2xl border p-3.5 transition-all group ${
+                    isSelected ? theme.selected : theme.card
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p
-                        className={`text-xs font-bold truncate ${
-                          isSelected ? "text-white" : "text-slate-300"
-                        }`}
-                      >
-                        {report.shop || "CSV Analysis"}
-                      </p>
+                  {/* Colored report accent */}
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-0 top-3 bottom-3 w-0.5 rounded-full ${theme.accent}`}
+                  />
 
-                      <p className="text-[10px] text-slate-600 mt-1 truncate">
-                        {report.report_type || "Revenue Analysis"}
-                      </p>
+                  <div className="flex items-start justify-between gap-3 pl-1">
+                    <div className="min-w-0 flex items-start gap-2.5">
+                      <div
+                        className={`mt-0.5 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${theme.iconBg}`}
+                      >
+                        <FileBarChart2 size={13} className={theme.icon} />
+                      </div>
+
+                      <div className="min-w-0">
+                        <p
+                          className={`text-xs font-bold truncate ${
+                            isSelected ? "text-white" : "text-slate-200"
+                          }`}
+                        >
+                          {reportDisplayName(report)}
+                        </p>
+
+                        <p className="text-[10px] text-slate-500 mt-1 truncate">
+                          {reportTypeName(report)}
+                        </p>
+                      </div>
                     </div>
 
                     <ChevronRight
                       size={13}
-                      className={`mt-0.5 shrink-0 transition-transform ${
+                      className={`mt-1 shrink-0 transition-transform ${
                         isSelected
-                          ? "text-indigo-400 translate-x-0.5"
-                          : "text-slate-700 group-hover:text-slate-500"
+                          ? `${theme.icon} translate-x-0.5`
+                          : "text-slate-700 group-hover:text-slate-400"
                       }`}
                     />
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between gap-2">
+                  <div className="mt-3.5 pl-1 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[10px] text-slate-600 truncate">
+                      <span className={`text-[10px] ${theme.dateText} truncate`}>
                         {formatReportDate(report.created_at)}
                       </span>
                       <span className="text-slate-800">·</span>
-                      <span className="text-[10px] text-slate-700">
+                      <span className="text-[10px] text-slate-600">
                         {formatReportTime(report.created_at)}
                       </span>
                     </div>
 
                     {typeof report.health_score === "number" && (
-                      <span className="text-[10px] font-black text-slate-500 tabular-nums">
+                      <span
+                        className={`shrink-0 px-2 py-1 rounded-lg border text-[9px] font-black tabular-nums ${theme.healthBg} ${theme.healthText}`}
+                      >
                         {Number(report.health_score).toFixed(0)} health
                       </span>
                     )}
@@ -296,7 +421,9 @@ export default function ReportsSidebar({
         <div className="flex items-center gap-2 text-[10px] text-slate-700">
           <Store size={12} />
           <span className="truncate">
-            {hasConnectedStore ? "Shopify connected" : "No Shopify store connected"}
+            {hasConnectedStore
+              ? "Shopify connected"
+              : "No Shopify store connected"}
           </span>
         </div>
       </div>
