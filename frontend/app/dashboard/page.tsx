@@ -1,5 +1,5 @@
-
 "use client";
+
 import {
   useEffect, useState, useRef,
   type ChangeEvent, type ReactNode,
@@ -412,6 +412,8 @@ export default function Dashboard() {
   const [selectedReport,   setSelectedReport]  = useState<AnalysisResult | null>(null);
   const [comparisonReport, setComparisonReport]= useState<AnalysisResult | null>(null);
   const [file,             setFile]            = useState<File | null>(null);
+  const [newAnalysisMode,  setNewAnalysisMode] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [reportOpenError,  setReportOpenError]  = useState("");
   const [billingActivating, setBillingActivating] = useState(false);
   const [billingActivationMessage, setBillingActivationMessage] = useState("");
@@ -744,6 +746,7 @@ export default function Dashboard() {
     reportId: string,
     reportListOverride?: ReportMeta[]
   ) => {
+    setNewAnalysisMode(false);
     const requestId = ++openReportRequestIdRef.current;
 
     openReportAbortRef.current?.abort();
@@ -836,6 +839,7 @@ export default function Dashboard() {
           // Analysis may have completed on backend — just refresh
           await loadDashboard(userId);
           setFile(null);
+          setNewAnalysisMode(false);
           return;
         }
         throw err;
@@ -847,6 +851,7 @@ export default function Dashboard() {
       }
   
       setFile(null);
+      setNewAnalysisMode(false);
       await loadDashboard(userId);
   
     } catch (err: any) {
@@ -927,10 +932,17 @@ export default function Dashboard() {
   // Auto-open the latest report only after the report list has been
   // successfully committed to state.
   useEffect(() => {
-    if (!reportsLoading && !reportsError && reports.length > 0 && !selectedReport) {
+    // Do not auto-open the latest saved report while the user is creating a new one.
+    if (
+      !newAnalysisMode &&
+      !reportsLoading &&
+      !reportsError &&
+      reports.length > 0 &&
+      !selectedReport
+    ) {
       void openReport(reports[0].id, reports);
     }
-  }, [reports, reportsLoading, reportsError, selectedReport]);
+  }, [reports, reportsLoading, reportsError, selectedReport, newAnalysisMode]);
 
 useEffect(() => {
   const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
@@ -1112,9 +1124,13 @@ useEffect(() => {
             {selectedReport && (
               <button
                 onClick={() => {
+                  openReportAbortRef.current?.abort();
+                  setNewAnalysisMode(true);
                   setSelectedReport(null);
                   setComparisonReport(null);
+                  setReportOpenError("");
                   setFile(null);
+                  if (fileInputRef.current) fileInputRef.current.value = "";
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.06] hover:border-indigo-500/20 rounded-xl text-[11px] font-bold text-slate-400 hover:text-white transition-all"
               >
@@ -1137,7 +1153,16 @@ useEffect(() => {
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
                 <UploadCloud size={13} />
                 {file ? file.name.slice(0, 16) + "…" : "Choose CSV"}
-                <input type="file" accept=".csv" className="hidden" onChange={handleFileSelect} />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    setNewAnalysisMode(true);
+                    handleFileSelect(e);
+                  }}
+                />
               </label>
               {file && (
                 <button
@@ -1242,6 +1267,15 @@ useEffect(() => {
             <EmptyState
               onConnect={connectShopify}
               onFileSelect={handleFileSelect}
+              hasStore={hasConnectedStore}
+            />
+          ) : !selectedReport && newAnalysisMode ? (
+            <EmptyState
+              onConnect={connectShopify}
+              onFileSelect={(e) => {
+                setNewAnalysisMode(true);
+                handleFileSelect(e);
+              }}
               hasStore={hasConnectedStore}
             />
           ) : !selectedReport ? (
