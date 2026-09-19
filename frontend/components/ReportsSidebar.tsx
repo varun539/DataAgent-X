@@ -1,7 +1,14 @@
 "use client";
 
-import { FileText, LogOut, Sparkles, TrendingUp, AlertTriangle, RefreshCw, ChevronRight } from "lucide-react";
-import Link from "next/link";
+import { motion } from "framer-motion";
+import {
+  AlertCircle,
+  ChevronRight,
+  FileBarChart2,
+  LogOut,
+  RefreshCw,
+  Store,
+} from "lucide-react";
 
 interface ReportMeta {
   id: string;
@@ -9,195 +16,290 @@ interface ReportMeta {
   report_type?: string;
   created_at: string;
   forecast?: number;
-  currency?: string; 
   health_score?: number;
   repeat_rate?: number;
   high_risk_customers?: number;
   ai_summary?: string;
-  has_alerts?: boolean;
+}
+
+interface AnalysisResult {
+  session_id?: string;
+  ai_summary?: string;
+  [key: string]: any;
 }
 
 interface ReportsSidebarProps {
   reports: ReportMeta[];
-  selectedReport: any;
-  openReport: (id: string) => Promise<void>;
+  reportsLoading?: boolean;
+  reportsError?: string;
+  onRetryReports?: () => void;
+  selectedReport: AnalysisResult | null;
+  openReport: (reportId: string) => void;
   hasConnectedStore: boolean;
   handleLogout: () => void;
 }
 
+function formatReportDate(value: string) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown date";
+  }
+
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function formatReportTime(value: string) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export default function ReportsSidebar({
   reports,
+  reportsLoading = false,
+  reportsError = "",
+  onRetryReports,
   selectedReport,
   openReport,
   hasConnectedStore,
   handleLogout,
 }: ReportsSidebarProps) {
-
-  const fmtDate = (iso: string) => {
-    try {
-      return new Date(iso).toLocaleDateString("en-IN", {
-        day: "numeric", month: "short", year: "numeric",
-      });
-    } catch {
-      return iso;
-    }
-  };
-// ✅ Fix — accept currency as parameter
-  const fmtCurrency = (v: number, currency: string = "$") =>
-    v >= 1000000 ? `${currency}${(v / 1000000).toFixed(1)}M`
-    : v >= 1000  ? `${currency}${(v / 1000).toFixed(0)}k`
-    : `${currency}${v.toFixed(0)}`;
-    
-
   return (
-    <aside className="hidden lg:flex w-68 xl:w-72 border-r border-white/[0.05] flex-col bg-[#07070f] flex-shrink-0 h-screen">
-
-      {/* ── LOGO ── */}
-      <div className="p-5 border-b border-white/[0.05] flex-shrink-0">
-	<Link href="/" className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition-opacity">
-          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 flex-shrink-0">
-            <Sparkles size={18} className="text-white" />
-          </div>
+    <aside className="relative z-40 hidden lg:flex w-[290px] shrink-0 h-screen flex-col bg-[#090910] border-r border-white/[0.06]">
+      {/* Header */}
+      <div className="px-5 pt-5 pb-4 border-b border-white/[0.06]">
+        <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-base font-black tracking-tight text-white leading-none">DataAgent X</h1>
-            <p className="text-[10px] text-slate-500 mt-0.5 font-medium">AI Commerce Intelligence</p>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
+                <FileBarChart2 size={16} className="text-indigo-400" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-black text-white truncate">
+                  DataAgent X
+                </h2>
+                <p className="text-[10px] text-slate-600 uppercase tracking-widest font-bold">
+                  Reports
+                </p>
+              </div>
+            </div>
           </div>
-        </Link>
 
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="Log out"
+            className="p-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-500 hover:text-red-400 hover:border-red-500/20 transition-colors"
+          >
+            <LogOut size={14} />
+          </button>
+        </div>
       </div>
 
-      {/* ── STATUS BADGES ── */}
-      <div className="px-4 pt-4 space-y-2 flex-shrink-0">
-        <div className="p-3 rounded-xl bg-indigo-500/5 border border-indigo-500/10">
-          <p className="text-[10px] uppercase tracking-widest font-bold text-indigo-400 mb-1">AI Memory</p>
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            History updates automatically after every sync.
-          </p>
-        </div>
+      {/* Report heading */}
+      <div className="px-4 pt-4 pb-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] uppercase tracking-widest font-black text-slate-500">
+              Report History
+            </p>
+            <p className="text-[11px] text-slate-700 mt-1">
+              {reportsLoading
+                ? "Refreshing..."
+                : reports.length > 0
+                  ? `${reports.length} recent report${reports.length === 1 ? "" : "s"}`
+                  : "Your analyses appear here"}
+            </p>
+          </div>
 
-        {hasConnectedStore && (
-          <div className="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/10 flex items-center gap-2">
-            <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold text-emerald-400">Auto-Sync Active</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">Shopify syncing automatically</p>
+          {reportsLoading && (
+            <RefreshCw size={13} className="text-indigo-400 animate-spin" />
+          )}
+        </div>
+      </div>
+
+      {/* Report list */}
+      <div className="flex-1 overflow-y-auto px-3 pb-4">
+        {/* Explicit loading state */}
+        {reportsLoading && reports.length === 0 && (
+          <div className="space-y-2 py-2">
+            {[0, 1, 2, 3].map((item) => (
+              <div
+                key={item}
+                className="rounded-2xl border border-white/[0.05] bg-white/[0.02] p-4 animate-pulse"
+              >
+                <div className="h-3 w-28 bg-white/[0.06] rounded mb-3" />
+                <div className="h-2.5 w-20 bg-white/[0.04] rounded mb-2" />
+                <div className="h-2.5 w-32 bg-white/[0.04] rounded" />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Explicit error state.
+            Existing reports stay visible if a background refresh failed. */}
+        {!reportsLoading && reportsError && reports.length === 0 && (
+          <div className="rounded-2xl border border-red-500/15 bg-red-500/[0.05] p-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 w-8 h-8 rounded-xl bg-red-500/10 border border-red-500/15 flex items-center justify-center shrink-0">
+                <AlertCircle size={15} className="text-red-400" />
+              </div>
+
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-red-300">
+                  Unable to load reports
+                </p>
+                <p className="text-[11px] leading-relaxed text-slate-500 mt-1">
+                  The report service did not respond correctly. Your reports
+                  are safe — try again.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={onRetryReports}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/[0.08] text-[11px] font-bold text-slate-300 hover:text-white hover:bg-white/[0.09] transition-colors"
+                >
+                  <RefreshCw size={11} />
+                  Retry
+                </button>
+              </div>
             </div>
           </div>
         )}
-      </div>
 
-      {/* ── REPORTS LIST ── */}
-      <div className="flex-1 overflow-y-auto px-4 pt-5 pb-2 min-h-0">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-[10px] uppercase tracking-[3px] text-slate-500 font-bold">Reports</h2>
-          <span className="text-[10px] text-slate-600 font-mono">{reports.length}</span>
-        </div>
+        {/* Background refresh failed but old reports are still available. */}
+        {!reportsLoading && reportsError && reports.length > 0 && (
+          <div className="mb-3 rounded-xl border border-amber-500/15 bg-amber-500/[0.04] px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle size={12} className="text-amber-400 shrink-0" />
+                <p className="text-[10px] text-amber-300 truncate">
+                  Refresh failed. Showing saved reports.
+                </p>
+              </div>
 
-        {/* Empty state */}
-        {reports.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-12 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center mb-3">
-              <FileText size={20} className="text-slate-600" />
+              <button
+                type="button"
+                onClick={onRetryReports}
+                className="shrink-0 text-[10px] font-bold text-amber-300 hover:text-white"
+              >
+                Retry
+              </button>
             </div>
-            <p className="text-xs text-slate-500 font-medium">No reports yet</p>
-            <p className="text-[10px] text-slate-600 mt-1">
-              {hasConnectedStore ? "Sync your store to generate a report" : "Upload a CSV or connect Shopify"}
+          </div>
+        )}
+
+        {/* Real empty state — only after a successful load. */}
+        {!reportsLoading && !reportsError && reports.length === 0 && (
+          <div className="rounded-2xl border border-white/[0.05] bg-white/[0.02] p-5 text-center mt-1">
+            <div className="w-10 h-10 mx-auto rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center mb-3">
+              <FileBarChart2 size={17} className="text-slate-600" />
+            </div>
+
+            <p className="text-xs font-bold text-slate-400">
+              No reports yet
+            </p>
+
+            <p className="text-[11px] leading-relaxed text-slate-600 mt-1.5">
+              {hasConnectedStore
+                ? "Sync your store to generate a report."
+                : "Upload a CSV or connect Shopify to generate your first report."}
             </p>
           </div>
         )}
 
         {/* Report cards */}
-        <div className="space-y-2">
-          {reports.map((r) => {
-            const isActive = selectedReport?.session_id === r.id || (selectedReport as any)?.id === r.id;
-            const hasAlerts = r.has_alerts || (r.high_risk_customers ?? 0) > 0;
-            const isShopify = r.report_type === "shopify_auto";
+        {reports.length > 0 && (
+          <div className="space-y-2">
+            {reports.map((report, index) => {
+              const isSelected =
+                selectedReport?.session_id === report.id ||
+                (selectedReport as any)?.id === report.id;
 
-            return (
-              <button
-                key={r.id}
-                onClick={() => openReport(r.id)}
-                className={`
-                  w-full text-left p-3.5 rounded-2xl border transition-all duration-200 group
-                  ${isActive
-                    ? "bg-indigo-500/10 border-indigo-500/25 shadow-sm shadow-indigo-500/10"
-                    : "bg-white/[0.02] border-white/[0.04] hover:bg-white/[0.04] hover:border-white/[0.08]"
-                  }
-                `}
-              >
-                {/* Header row */}
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <FileText
-                      size={12}
-                      className={isActive ? "text-indigo-400 flex-shrink-0" : "text-slate-600 flex-shrink-0 group-hover:text-slate-400"}
-                    />
-                    <span className="text-[11px] font-semibold text-slate-300 truncate">
-                      {fmtDate(r.created_at)}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 flex-shrink-0">
-                    {hasAlerts && <AlertTriangle size={10} className="text-amber-400" />}
-                    {isShopify && <RefreshCw size={10} className="text-indigo-400" />}
+              return (
+                <motion.button
+                  key={report.id}
+                  type="button"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.15, delay: Math.min(index, 8) * 0.02 }}
+                  onClick={() => openReport(report.id)}
+                  className={`w-full text-left rounded-2xl border p-3.5 transition-all group ${
+                    isSelected
+                      ? "bg-indigo-500/[0.09] border-indigo-500/25"
+                      : "bg-white/[0.02] border-white/[0.05] hover:bg-white/[0.04] hover:border-white/[0.09]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p
+                        className={`text-xs font-bold truncate ${
+                          isSelected ? "text-white" : "text-slate-300"
+                        }`}
+                      >
+                        {report.shop || "CSV Analysis"}
+                      </p>
+
+                      <p className="text-[10px] text-slate-600 mt-1 truncate">
+                        {report.report_type || "Revenue Analysis"}
+                      </p>
+                    </div>
+
                     <ChevronRight
-                      size={12}
-                      className={`transition-transform ${isActive ? "text-indigo-400 rotate-90" : "text-slate-600 group-hover:text-slate-400"}`}
+                      size={13}
+                      className={`mt-0.5 shrink-0 transition-transform ${
+                        isSelected
+                          ? "text-indigo-400 translate-x-0.5"
+                          : "text-slate-700 group-hover:text-slate-500"
+                      }`}
                     />
                   </div>
-                </div>
 
-                {/* Shop name */}
-                <p className="text-[10px] text-slate-500 truncate mb-2.5 pl-0.5">
-                  {r.shop === "upload" ? "📄 CSV Upload" : `🛍️ ${r.shop}`}
-                </p>
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] text-slate-600 truncate">
+                        {formatReportDate(report.created_at)}
+                      </span>
+                      <span className="text-slate-800">·</span>
+                      <span className="text-[10px] text-slate-700">
+                        {formatReportTime(report.created_at)}
+                      </span>
+                    </div>
 
-                {/* KPI preview row */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div className="bg-white/[0.02] rounded-lg px-2 py-1.5 text-center">
-                    <TrendingUp size={8} className="text-emerald-400 mx-auto mb-0.5" />
-                    <p className="text-[9px] text-slate-600 font-medium leading-none mb-0.5">Revenue</p>
-                    <p className="text-[10px] font-black text-emerald-400 leading-none">
-                      {r.forecast ? fmtCurrency(r.forecast, r.currency || "$") : "—"}
-                    </p>
+                    {typeof report.health_score === "number" && (
+                      <span className="text-[10px] font-black text-slate-500 tabular-nums">
+                        {Number(report.health_score).toFixed(0)} health
+                      </span>
+                    )}
                   </div>
+                </motion.button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
-                  <div className="bg-white/[0.02] rounded-lg px-2 py-1.5 text-center">
-                    <span className="text-[8px] block mb-0.5">❤️</span>
-                    <p className="text-[9px] text-slate-600 font-medium leading-none mb-0.5">Health</p>
-                    <p className={`text-[10px] font-black leading-none ${
-                      (r.health_score ?? 0) >= 75 ? "text-emerald-400"
-                      : (r.health_score ?? 0) >= 50 ? "text-amber-400"
-                      : "text-red-400"
-                    }`}>
-                      {r.health_score ? `${r.health_score}%` : "—"}
-                    </p>
-                  </div>
-
-                  <div className="bg-white/[0.02] rounded-lg px-2 py-1.5 text-center">
-                    <AlertTriangle size={8} className={`mx-auto mb-0.5 ${hasAlerts ? "text-red-400" : "text-slate-600"}`} />
-                    <p className="text-[9px] text-slate-600 font-medium leading-none mb-0.5">At Risk</p>
-                    <p className={`text-[10px] font-black leading-none ${hasAlerts ? "text-red-400" : "text-slate-500"}`}>
-                      {r.high_risk_customers ?? 0}
-                    </p>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+      {/* Footer */}
+      <div className="border-t border-white/[0.06] p-4">
+        <div className="flex items-center gap-2 text-[10px] text-slate-700">
+          <Store size={12} />
+          <span className="truncate">
+            {hasConnectedStore ? "Shopify connected" : "No Shopify store connected"}
+          </span>
         </div>
       </div>
-
-      {/* ── FOOTER ── */}
-      <div className="p-4 border-t border-white/[0.05] flex-shrink-0">
-        <button
-          onClick={handleLogout}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:bg-red-500/10 hover:border-red-500/20 transition-all text-sm text-slate-400 hover:text-red-400"
-        >
-          <LogOut size={14} />
-          <span className="text-xs font-semibold">Sign Out</span>
-        </button>
-      </div>
-
     </aside>
   );
 }
