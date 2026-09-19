@@ -397,20 +397,27 @@ function TrialExpiredWall({ onUpgradeClick }: { onUpgradeClick: () => void }) {
 export default function Dashboard() {
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const oauthError   = searchParams.get("error");
-  const connected    = searchParams.get("connected");
+  const oauthError    = searchParams.get("error");
+  const connected     = searchParams.get("connected");
   const connectedShop = searchParams.get("shop");
+  const upgraded      = searchParams.get("upgraded") === "true";
+  const upgradedPlan  = searchParams.get("plan") || "";
   
   const [userEmail, setUserEmail] = useState("");
   const [checkingSession, setCheckingSession] = useState(true);
   const [user,             setUser]            = useState<any>(null);
   const [reports,          setReports]         = useState<ReportMeta[]>([]);
-  const [reportsLoading,   setReportsLoading]  = useState(false);
+  const [reportsLoading,   setReportsLoading]  = useState(true);
   const [reportsError,     setReportsError]    = useState("");
   const [selectedReport,   setSelectedReport]  = useState<AnalysisResult | null>(null);
   const [comparisonReport, setComparisonReport]= useState<AnalysisResult | null>(null);
   const [file,             setFile]            = useState<File | null>(null);
-  const [loading,          setLoading]         = useState(true);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [reportOpenError,  setReportOpenError]  = useState("");
+  const [billingActivating, setBillingActivating] = useState(false);
+  const [billingActivationMessage, setBillingActivationMessage] = useState("");
+  const [usageLoaded,      setUsageLoaded]      = useState(false);
+  const [usageError,       setUsageError]       = useState("");
   const [syncing,          setSyncing]         = useState(false);
   const [syncMessage,      setSyncMessage]     = useState("");
   const [shopDomain,       setShopDomain]      = useState("");
@@ -522,6 +529,7 @@ export default function Dashboard() {
 
         setReports(data.reports);
         setReportsError("");
+        setReportsLoading(false);
         return;
       } catch (err: any) {
         lastError = err;
@@ -550,13 +558,124 @@ export default function Dashboard() {
         ? lastError.message
         : "Unable to load reports"
     );
+    setReportsLoading(false);
+  };
+
+  const _fetchUsage = async (uid: string) => {
+    const res = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+
+    if (!res.ok) {
+      throw new Error(`Failed to load usage (${res.status})`);
+    }
+
+    return res.json();
+  };
+
+  const applyUsage = (u: any) => {
+    const effectivePlan = u?.trial ? "pro" : (u?.plan || "free");
+    setUsageLoaded(true);
+    setUsageError("");
+    setUserPlan(effectivePlan);
+    setPlanFeatures(u?.plan_features || {});
+
+    if (u?.trial && u?.trial_days_left) {
+      setTrialDaysLeft(u.trial_days_left);
+    } else {
+      setTrialDaysLeft(null);
+    }
+
+    return effectivePlan;
+  };
+
+  const loadUsage = async (uid: string) => {
+    const activationRequired =
+      upgraded &&
+      (upgradedPlan === "starter" || upgradedPlan === "pro");
+
+    if (activationRequired) {
+      setBillingActivating(true);
+      setBillingActivationMessage("Confirming your payment and activating your plan…");
+      setUsageError("");
+      setShowUpgrade(false);
+    }
+
+    const maxAttempts = activationRequired ? 6 : 1;
+    const retryDelays = [0, 1000, 2000, 3000, 4000, 5000];
+
+    try {
+      let lastUsage: any = null;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
+        }
+
+        try {
+          const u = await _fetchUsage(uid);
+          lastUsage = u;
+          const plan = applyUsage(u);
+
+          if (!activationRequired) {
+            if (plan === "starter" || plan === "pro") {
+              setShowUpgrade(false);
+            } else if (u?.trial_expired && !u?.trial) {
+              setShowUpgrade(true);
+            }
+            return;
+          }
+
+          const activated =
+            plan === upgradedPlan ||
+            (upgradedPlan === "pro" && plan === "pro");
+
+          if (activated) {
+            setBillingActivating(false);
+            setBillingActivationMessage("");
+            setShowUpgrade(false);
+
+            // Remove checkout flags so a normal refresh does not repeat
+            // the activation polling cycle.
+            router.replace("/dashboard", { scroll: false });
+            return;
+          }
+        } catch (err) {
+          console.warn(`Usage load attempt ${attempt + 1} failed:`, err);
+          if (!activationRequired) {
+            setUsageError(
+              err instanceof Error
+                ? err.message
+                : "Unable to load account access"
+            );
+          }
+        }
+      }
+
+      if (activationRequired) {
+        setBillingActivating(false);
+        setBillingActivationMessage(
+          "Payment received — we're still confirming your subscription. Please refresh in a moment."
+        );
+        // Never turn a just-completed checkout into a misleading
+        // "trial expired" paywall while webhook activation is pending.
+        setShowUpgrade(false);
+      } else if (lastUsage?.trial_expired && !lastUsage?.trial) {
+        setShowUpgrade(true);
+      }
+    } finally {
+      if (activationRequired) {
+        setBillingActivating(false);
+      }
+    }
   };
 
   const loadDashboard = async (uid: string) => {
     if (!uid) return;
-    setLoading(true);
+    setDashboardLoading(true);
 
-    // ── Ensure usage row exists (trial starts at first dashboard load) ──
+    // Ensure the usage row exists. The backend derives identity from the JWT.
     const {
       data: { session },
     } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
@@ -571,69 +690,50 @@ export default function Dashboard() {
       }).catch(() => {});
     }
 
-    try {
-      // Reports and stores now have independent requests/timeouts.
-      const storeController = new AbortController();
-      const storeTimeoutId = window.setTimeout(
-        () => storeController.abort(),
-        12000
-      );
+    // Reports are primary dashboard data and are independent of Shopify.
+    const reportsPromise = loadReports(uid);
 
-      const reportsPromise = loadReports(uid);
+    // Stores load in the background. A slow/failing Shopify endpoint cannot
+    // keep the report sidebar or main dashboard in a loading state.
+    const storeController = new AbortController();
+    const storeTimeoutId = window.setTimeout(
+      () => storeController.abort(),
+      12000
+    );
 
-      const storesPromise = fetch(
-        `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
-        {
-          signal: storeController.signal,
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-        }
-      )
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`Failed to load stores (${res.status})`);
-          return res.json();
-        })
-        .catch((err) => {
-          console.warn("Failed loading stores:", err);
-          return null;
-        })
-        .finally(() => window.clearTimeout(storeTimeoutId));
-
-      await Promise.all([reportsPromise, storesPromise]).then(([_, storeData]) => {
+    const storesPromise = fetch(
+      `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
+      {
+        signal: storeController.signal,
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      }
+    )
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Failed to load stores (${res.status})`);
+        return res.json();
+      })
+      .then((storeData) => {
         if (storeData && Array.isArray(storeData.stores)) {
           setStores(storeData.stores);
         }
-      });
+      })
+      .catch((err) => {
+        console.warn("Failed loading stores:", err);
+      })
+      .finally(() => window.clearTimeout(storeTimeoutId));
 
-      // ── Usage + Trial check ──
-      try {
-        const usageRes = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
-          cache: "no-store",
-        });
-
-        if (usageRes.ok) {
-          const u = await usageRes.json();
-          const effectivePlan = u.trial ? "pro" : u.plan;
-          setUserPlan(effectivePlan);
-          setPlanFeatures(u.plan_features || {});
-
-          if (u.trial && u.trial_days_left) {
-            setTrialDaysLeft(u.trial_days_left);
-          }
-
-          if (u.trial_expired && !u.trial) {
-            setShowUpgrade(true);
-          }
-        }
-      } catch (err) {
-        console.warn("Usage fetch error:", err);
-      }
-
+    try {
+      // Initial dashboard readiness depends on reports + usage only.
+      await reportsPromise;
+      await loadUsage(uid);
     } catch (err) {
       console.error("Dashboard load failed:", err);
     } finally {
-      setLoading(false);
+      setDashboardLoading(false);
     }
+
+    void storesPromise;
   };
 
   const openReport = async (
@@ -646,7 +746,7 @@ export default function Dashboard() {
     const controller = new AbortController();
     openReportAbortRef.current = controller;
 
-    setLoading(true);
+    setReportOpenError("");
 
     try {
       // Use the list that was actually fetched when auto-opening the first
@@ -681,12 +781,11 @@ export default function Dashboard() {
         setComparisonReport(null);
       }
     } catch (err: any) {
-      if (err?.name !== "AbortError") {
+      if (err?.name !== "AbortError" && requestId === openReportRequestIdRef.current) {
         console.error("Failed to open report:", err);
-      }
-    } finally {
-      if (requestId === openReportRequestIdRef.current) {
-        setLoading(false);
+        setReportOpenError(
+          err instanceof Error ? err.message : "Unable to open this report"
+        );
       }
     }
   };
@@ -1111,15 +1210,78 @@ useEffect(() => {
 
         {/* ── CONTENT ── */}
         <div className="p-4 lg:p-8 max-w-7xl mx-auto pb-8">
-          {loading && !selectedReport ? (
+          {dashboardLoading && !selectedReport && reports.length === 0 ? (
             <DashboardSkeleton />
-    
-          ) : !selectedReport ? (
+
+          ) : !selectedReport && reports.length === 0 ? (
             <EmptyState
               onConnect={connectShopify}
               onFileSelect={handleFileSelect}
               hasStore={hasConnectedStore}
             />
+          ) : !selectedReport ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center">
+              {reportOpenError ? (
+                <>
+                  <p className="text-red-300 text-sm mb-4">{reportOpenError}</p>
+                  <button
+                    onClick={() => {
+                      setReportOpenError("");
+                      void openReport(reports[0]?.id, reports);
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+                  >
+                    Retry report
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Loader2 size={28} className="text-indigo-400 animate-spin mb-4" />
+                  <p className="text-slate-400 text-sm">
+                    Opening your latest report…
+                  </p>
+                </>
+              )}
+            </div>
+          ) : !usageLoaded ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
+              <Loader2 size={28} className="text-indigo-400 animate-spin mb-4" />
+              <p className="text-slate-400 text-sm">
+                {usageError || "Loading your account access…"}
+              </p>
+              {usageError && (
+                <button
+                  onClick={() => {
+                    if (userId) void loadUsage(userId);
+                  }}
+                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          ) : upgraded && (billingActivating || billingActivationMessage) ? (
+            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center px-4">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-5">
+                <Loader2 size={28} className="text-emerald-400 animate-spin" />
+              </div>
+              <h3 className="text-xl font-black text-white mb-2">
+                Activating your {upgradedPlan === "pro" ? "Pro" : "Starter"} plan
+              </h3>
+              <p className="text-slate-400 text-sm max-w-sm leading-relaxed">
+                {billingActivationMessage || "Confirming your payment…"}
+              </p>
+              {!billingActivating && (
+                <button
+                  onClick={() => {
+                    if (userId) void loadUsage(userId);
+                  }}
+                  className="mt-5 px-5 py-2.5 rounded-xl bg-white text-black text-sm font-black"
+                >
+                  Check again
+                </button>
+              )}
+            </div>
           ) : userPlan === "free" ? (
             <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
           ) : (
