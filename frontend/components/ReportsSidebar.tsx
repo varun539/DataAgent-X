@@ -8,6 +8,7 @@ import {
   LogOut,
   RefreshCw,
   Store,
+  Lock,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -38,6 +39,8 @@ interface ReportsSidebarProps {
   openReport: (reportId: string) => void;
   hasConnectedStore: boolean;
   handleLogout: () => void;
+  reportsLocked?: boolean;
+  onUpgradeClick?: () => void;
 }
 
 function formatReportDate(value: string) {
@@ -177,6 +180,8 @@ export default function ReportsSidebar({
   openReport,
   hasConnectedStore,
   handleLogout,
+  reportsLocked = false,
+  onUpgradeClick,
 }: ReportsSidebarProps) {
   return (
     <aside className="relative z-40 hidden lg:flex w-[290px] shrink-0 h-screen flex-col bg-[#090910] border-r border-white/[0.06]">
@@ -223,11 +228,13 @@ export default function ReportsSidebar({
               Report History
             </p>
             <p className="text-[11px] text-slate-700 mt-1">
-              {reportsLoading
-                ? "Refreshing..."
-                : reports.length > 0
-                  ? `${reports.length} recent report${reports.length === 1 ? "" : "s"}`
-                  : "Your analyses appear here"}
+              {reportsLocked
+                ? "Locked · Trial ended"
+                : reportsLoading
+                  ? "Refreshing..."
+                  : reports.length > 0
+                    ? `${reports.length} recent report${reports.length === 1 ? "" : "s"}`
+                    : "Your analyses appear here"}
             </p>
           </div>
 
@@ -239,6 +246,33 @@ export default function ReportsSidebar({
 
       {/* Report list */}
       <div className="flex-1 overflow-y-auto px-3 pb-4">
+        {reportsLocked ? (
+          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-5 text-center mt-1">
+            <div className="w-11 h-11 mx-auto rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center mb-3">
+              <Lock size={17} className="text-slate-500" />
+            </div>
+
+            <p className="text-xs font-black text-white">
+              Reports are locked
+            </p>
+
+            <p className="text-[11px] leading-relaxed text-slate-600 mt-1.5">
+              Your 7-day free trial has ended. Upgrade to view saved reports.
+            </p>
+
+            {onUpgradeClick && (
+              <button
+                type="button"
+                onClick={onUpgradeClick}
+                className="mt-4 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-[11px] font-black text-white transition-colors"
+              >
+                Upgrade plan
+                <ChevronRight size={12} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
         {/* Explicit loading state */}
         {reportsLoading && reports.length === 0 && (
           <div className="space-y-2 py-2">
@@ -346,10 +380,15 @@ export default function ReportsSidebar({
                     duration: 0.15,
                     delay: Math.min(index, 8) * 0.02,
                   }}
-                  onClick={() => openReport(report.id)}
+                  onClick={() => {
+                    if (reportsLocked) return;
+                    openReport(report.id);
+                  }}
+                  disabled={reportsLocked}
+                  aria-disabled={reportsLocked}
                   className={`relative w-full overflow-hidden text-left rounded-2xl border p-3.5 transition-all group ${
-                    isSelected ? theme.selected : theme.card
-                  }`}
+                    reportsLocked ? "opacity-50 cursor-not-allowed" : ""
+                  } ${isSelected ? theme.selected : theme.card}`}
                 >
                   {/* Colored report accent */}
                   <span
@@ -413,6 +452,8 @@ export default function ReportsSidebar({
               );
             })}
           </div>
+        )}
+          </>
         )}
       </div>
 
