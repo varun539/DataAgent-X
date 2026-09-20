@@ -381,11 +381,12 @@ export default function ReportsSidebar({
                     delay: Math.min(index, 8) * 0.02,
                   }}
                   onClick={() => {
-                    if (reportsLocked) return;
+                    // Fail closed: a locked sidebar must never open a report.
+                    if (reportsLocked || !report.id) return;
                     openReport(report.id);
                   }}
-                  disabled={reportsLocked}
-                  aria-disabled={reportsLocked}
+                  disabled={reportsLocked || !report.id}
+                  aria-disabled={reportsLocked || !report.id}
                   className={`relative w-full overflow-hidden text-left rounded-2xl border p-3.5 transition-all group ${
                     reportsLocked ? "opacity-50 cursor-not-allowed" : ""
                   } ${isSelected ? theme.selected : theme.card}`}
