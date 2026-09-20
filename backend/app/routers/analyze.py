@@ -139,24 +139,30 @@ def _require_report_access(user_id: str) -> dict:
     Starter/Pro users can still view their historical reports even when
     their analysis limit has been reached.
 
-    Expired free-trial users are fully locked out. If billing/access
-    verification fails closed (for example, plan="unknown"), report
-    access is also denied rather than falling back to the database.
+    Expired unpaid users are fully locked out. Billing verification
+    failures also fail closed.
     """
     access = check_usage_limit(user_id)
 
-    if (
+    product_locked = (
         access.get("trial_expired") is True
+        or access.get("product_locked") is True
         or access.get("plan") == "unknown"
-    ):
+    )
+
+    if product_locked:
+        trial_expired = bool(
+            access.get("trial_expired") or access.get("product_locked")
+        )
+
         raise HTTPException(
             status_code=403,
             detail={
-                "error": "trial_expired",
+                "error": "trial_expired" if trial_expired else "access_unavailable",
                 "message": (
                     "Your free trial has ended. "
                     "Choose a paid plan to view reports."
-                    if access.get("trial_expired") is True
+                    if trial_expired
                     else "Unable to verify account access. Please try again."
                 ),
             },
@@ -566,69 +572,58 @@ async def get_usage(
     user_id: str,
     current_user_id: str = Depends(get_current_user_id),
 ):
-    from app.routers.billing import _is_in_trial, _get_trial_days_left
+    """
+    Return authoritative usage/access state for the authenticated user.
 
+    The billing router is the single source of truth for:
+    - trial expiry
+    - product lock
+    - analysis quota
+
+    The caller may only inspect their own usage.
+    """
     if user_id != current_user_id:
         raise HTTPException(status_code=403, detail="Access denied")
 
     try:
-        supabase = get_supabase_admin()
-        resp = (
-            supabase.table("usage")
-            .select("*")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
+        access = check_usage_limit(user_id)
+
+        plan = access.get("plan", "free")
+        trial = bool(access.get("trial", False))
+        trial_expired = bool(access.get("trial_expired", False))
+        product_locked = bool(
+            access.get("product_locked", False)
+            or trial_expired
+            or plan == "unknown"
         )
-        rows = resp.data or []
 
-        if not rows:
-            # Brand new user, no row yet → full trial 
-            return {
-                "user_id":         user_id,
-                "plan":            "trial",
-                "analyses_used":   0,
-                "analyses_limit":  999999,
-                "plan_features":   _get_plan_features("trial"),
-                "trial":           True,
-                "trial_days_left": 7,
-                "trial_expired":   False,
-            }
+        analyses_used = access.get("used", 0)
+        analyses_limit = access.get("limit", 3)
 
-        row         = rows[0]
-        plan        = row.get("plan", "free")
-        trial_start = row.get("trial_start") or row.get("created_at")
-
-        # Already paid → never in trial, regardless of dates
-        if plan in ("starter", "pro"):
-            return {
-                "user_id":         user_id,
-                "plan":            plan,
-                "analyses_used":   row.get("analyses_used", 0),
-                "analyses_limit":  row.get("analyses_limit", 3),
-                "plan_features":   _get_plan_features(plan),
-                "trial":           False,
-                "trial_days_left": 0,
-                "trial_expired":   False,
-            }
-
-        in_trial  = _is_in_trial(trial_start)
-        days_left = _get_trial_days_left(trial_start) if in_trial else 0
-
-        trial_expired = (not in_trial) and plan == "free"
+        # For an active trial, expose the trial feature set.
+        # For expired/paid users, preserve the actual effective plan
+        # returned by the authoritative billing check.
+        effective_plan = "trial" if trial else plan
 
         return {
-            "user_id":         user_id,
-            "plan":            plan,
-            "analyses_used":   row.get("analyses_used", 0),
-            "analyses_limit":  row.get("analyses_limit", 3),
-            "plan_features":   _get_plan_features(plan),
-            "trial":           in_trial,
-            "trial_days_left": days_left,
-            "trial_expired":   trial_expired,
-            "can_analyze":     not trial_expired,
+            "user_id": user_id,
+            "plan": effective_plan,
+            "analyses_used": analyses_used,
+            "analyses_limit": analyses_limit,
+            "plan_features": _get_plan_features(effective_plan),
+            "trial": trial,
+            "trial_days_left": access.get("trial_days_left", 0),
+            "trial_expired": trial_expired,
+            "product_locked": product_locked,
+            # IMPORTANT:
+            # can_analyze is quota capability only.
+            # It must never be used as the global product lock.
+            "can_analyze": bool(access.get("allowed", False)),
+            "message": access.get("message"),
         }
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Usage fetch failed: %s", exc)
         raise HTTPException(
