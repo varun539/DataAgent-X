@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useEffect, useState, type ReactNode } from "react";
+import { useParams, useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { 
-  BarChart3, Database, AlertTriangle, CheckCircle, 
-  Sparkles, FileText, Download, LayoutDashboard 
+import {
+  AlertTriangle,
+  CheckCircle,
+  Sparkles,
+  FileText,
+  Lock,
 } from "lucide-react";
 
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
-).replace(/\/$/, "");
+).replace(/\/$/, "");\n\nimport { supabase } from "@/lib/supabase";
 
 // ─────────────────────────────────────────────
 // STRICT TYPES
@@ -78,23 +81,151 @@ export default function SharedReport() {
 
   useEffect(() => {
     if (!params?.id) return;
-    
-    const fetchReport = async () => {
+
+    let cancelled = false;
+
+    const fetchSecureReport = async () => {
       try {
-        const res = await fetch(`${API_URL}/analyze/${params.id}`);
-        if (!res.ok) throw new Error("Report not found or expired.");
-        const data = await res.json();
-        setResult(data);
+        const {
+          data: { session },
+          error: sessionError,
+        } = await supabase.auth.getSession();
+
+        if (sessionError || !session?.access_token) {
+          if (!cancelled) {
+            router.replace(
+              `/login?next=${encodeURIComponent(`/report/${params.id}`)}`
+            );
+          }
+          return;
+        }
+
+        const headers = {
+          Accept: "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        };
+
+        // Access-first: never request report data before account access
+        // has been verified.
+        const usageResponse = await fetch(
+          `${API_URL}/billing/usage`,
+          {
+            method: "GET",
+            headers,
+            cache: "no-store",
+          },
+        );
+
+        if (!usageResponse.ok) {
+          const detail = await usageResponse
+            .json()
+            .catch(() => ({}));
+
+          if (usageResponse.status === 401) {
+            if (!cancelled) {
+              router.replace(
+                `/login?next=${encodeURIComponent(`/report/${params.id}`)}`
+              );
+            }
+            return;
+          }
+
+          throw new Error(
+            typeof detail?.detail === "string"
+              ? detail.detail
+              : detail?.detail?.message ||
+                `Unable to verify account access (${usageResponse.status})`,
+          );
+        }
+
+        const access = await usageResponse.json();
+
+        if (
+          access?.product_locked === true ||
+          access?.trial_expired === true
+        ) {
+          if (!cancelled) {
+            setResult(null);
+            setError("");
+            setLoading(false);
+          }
+          return;
+        }
+
+        // Correct protected backend route.
+        const reportResponse = await fetch(
+          `${API_URL}/analyze/report/${encodeURIComponent(params.id)}`,
+          {
+            method: "GET",
+            headers,
+            cache: "no-store",
+          },
+        );
+
+        if (!reportResponse.ok) {
+          const detail = await reportResponse
+            .json()
+            .catch(() => ({}));
+
+          const message =
+            typeof detail?.detail === "string"
+              ? detail.detail
+              : detail?.detail?.message ||
+                `Report request failed (${reportResponse.status})`;
+
+          if (
+            reportResponse.status === 401 ||
+            /authentication session expired/i.test(message)
+          ) {
+            if (!cancelled) {
+              router.replace(
+                `/login?next=${encodeURIComponent(`/report/${params.id}`)}`
+              );
+            }
+            return;
+          }
+
+          if (
+            reportResponse.status === 403 ||
+            /trial.*ended/i.test(message) ||
+            /choose a paid plan/i.test(message)
+          ) {
+            if (!cancelled) {
+              setResult(null);
+              setError("");
+              setLoading(false);
+            }
+            return;
+          }
+
+          throw new Error(message);
+        }
+
+        const data = await reportResponse.json();
+
+        if (!cancelled) {
+          setResult(data);
+          setError("");
+          setLoading(false);
+        }
       } catch (e) {
-        // 🔥 Strict error casting! No more 'catch (e: any)'
-        setError((e as Error).message);
-      } finally {
+        if (cancelled) return;
+
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Unable to load this report.",
+        );
         setLoading(false);
       }
     };
 
-    fetchReport();
-  }, [params?.id]);
+    void fetchSecureReport();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [params?.id, router]);
 
   if (loading) {
     return (
@@ -102,6 +233,37 @@ export default function SharedReport() {
         <div className="flex flex-col items-center gap-4">
           <div className="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
           <p className="text-sm text-slate-400 font-mono">Loading secure report...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!result && !error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#050507] text-white px-4">
+        <div className="bg-white/[0.02] border border-white/[0.06] p-8 rounded-2xl max-w-md text-center">
+          <div className="relative mx-auto mb-6 w-16 h-16 flex items-center justify-center">
+            <div className="absolute inset-0 bg-red-500/10 blur-2xl rounded-full" />
+            <div className="relative w-16 h-16 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-center">
+              <Lock size={28} className="text-slate-400" />
+            </div>
+          </div>
+
+          <h2 className="text-xl font-semibold mb-2">
+            Your free trial has ended
+          </h2>
+
+          <p className="text-slate-400 text-sm leading-relaxed mb-6">
+            Saved reports are locked after the 7-day free trial.
+            Upgrade your DataAgent X plan to access them again.
+          </p>
+
+          <button
+            onClick={() => router.push("/dashboard")}
+            className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm transition-colors"
+          >
+            Go to dashboard →
+          </button>
         </div>
       </div>
     );
@@ -121,7 +283,7 @@ export default function SharedReport() {
 
   const conf = CONF[result.confidence] ?? CONF.medium;
   const gap = result.metrics.overfitting_gap ?? 0;
-  const maxImp = result.feature_importance?.[0]?.[1] ?? 1;
+  const maxImp = Math.max(Number(result.feature_importance?.[0]?.[1] ?? 1), 1e-9);
 
   return (
     <div className="min-h-screen bg-[#050507] text-white overflow-hidden font-sans">
@@ -138,10 +300,73 @@ export default function SharedReport() {
           </div>
         </div>
         <div className="flex gap-3">
-          <button onClick={() => window.open(`${API_URL}/download-csv?session_id=${result.session_id}`)} className="flex items-center gap-2 px-4 py-2 bg-white/[0.03] border border-white/[0.1] hover:bg-white/[0.08] text-sm font-medium text-slate-300 rounded-lg transition-all">
-            <Download size={16} /> CSV
-          </button>
-          <button onClick={() => window.open(`${API_URL}/download-pdf?session_id=${result.session_id}`)} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white rounded-lg transition-all shadow-lg shadow-indigo-500/20">
+          <button
+            onClick={async () => {
+              try {
+                const {
+                  data: { session },
+                } = await supabase.auth.getSession();
+
+                if (!session?.access_token) {
+                  router.replace("/login");
+                  return;
+                }
+
+                const response = await fetch(
+                  `${API_URL}/export/pdf/${encodeURIComponent(params.id)}`,
+                  {
+                    method: "GET",
+                    headers: {
+                      Accept: "application/pdf",
+                      Authorization: `Bearer ${session.access_token}`,
+                    },
+                    cache: "no-store",
+                  },
+                );
+
+                if (!response.ok) {
+                  if (response.status === 403) {
+                    setResult(null);
+                    setError("");
+                    setLoading(false);
+                    return;
+                  }
+
+                  const detail = await response
+                    .json()
+                    .catch(() => ({}));
+
+                  throw new Error(
+                    typeof detail?.detail === "string"
+                      ? detail.detail
+                      : detail?.detail?.message ||
+                        `PDF export failed (${response.status})`,
+                  );
+                }
+
+                const blob = await response.blob();
+                const objectUrl = window.URL.createObjectURL(blob);
+                const anchor = document.createElement("a");
+
+                anchor.href = objectUrl;
+                anchor.download =
+                  `dataagentx-report-${params.id.slice(0, 8)}.pdf`;
+
+                document.body.appendChild(anchor);
+                anchor.click();
+                anchor.remove();
+
+                window.URL.revokeObjectURL(objectUrl);
+              } catch (error) {
+                setError(
+                  error instanceof Error
+                    ? error.message
+                    : "Unable to export this report.",
+                );
+              }
+            }}
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white rounded-lg transition-all shadow-lg shadow-indigo-500/20"
+          >
             <FileText size={16} /> PDF Report
           </button>
         </div>
