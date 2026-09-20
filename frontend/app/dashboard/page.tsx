@@ -448,6 +448,13 @@ export default function Dashboard() {
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
   const [trialExpired, setTrialExpired] = useState(false);
 
+  // Product access is granted only to a verified paid plan or an active trial
+  // normalized by applyUsage(). Unknown/stale plan values remain locked.
+  const hasProductAccess =
+    usageLoaded &&
+    !trialExpired &&
+    (userPlan === "starter" || userPlan === "pro");
+
   // API helpers
   // Report-list requests are isolated from store/usage requests.
   // This prevents one slow endpoint from making the sidebar look empty.
@@ -456,36 +463,6 @@ export default function Dashboard() {
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
   const accessLockedRef = useRef(false);
-
-  // Server-authoritative product lock. Used whenever a protected endpoint
-  // reports that the user's trial has ended or product access is revoked.
-  const lockProductAccess = (message = "") => {
-    accessLockedRef.current = true;
-    reportsRequestIdRef.current += 1;
-    openReportRequestIdRef.current += 1;
-
-    reportsAbortRef.current?.abort();
-    openReportAbortRef.current?.abort();
-
-    setTrialExpired(true);
-    setUserPlan("free");
-    setSelectedReport(null);
-    setComparisonReport(null);
-    setReports([]);
-    setReportsLoading(false);
-    setReportsError("");
-    setReportOpenError(message || "");
-    setNewAnalysisMode(false);
-    setFile(null);
-    setAnalyzing(false);
-    setSyncing(false);
-    setSyncMessage("");
-    setShowUpgrade(true);
-
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
-  };
 
   const getAuthHeaders = async (extra: Record<string, string> = {}) => {
     const {
@@ -567,19 +544,7 @@ export default function Dashboard() {
       `${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`,
       { headers }
     );
-
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({}));
-      const detail =
-        typeof errorData?.detail === "string"
-          ? errorData.detail
-          : errorData?.detail?.message || `Poll failed (${res.status})`;
-
-      const error = new Error(detail) as Error & { status?: number };
-      error.status = res.status;
-      throw error;
-    }
-
+    if (!res.ok) throw new Error("Poll failed");
     return res.json();
   };
 
@@ -656,13 +621,37 @@ export default function Dashboard() {
         if (
           err?.status === 403 &&
           requestId === reportsRequestIdRef.current &&
-          /trial.*ended|trial_expired|product_locked|choose a paid plan|access denied/i.test(
+          /trial.*ended|trial_expired|product_locked|choose a paid plan/i.test(
             err instanceof Error ? err.message : ""
           )
         ) {
           // The server is the final authority. If report history itself
-          // says the trial has ended or access is revoked, lock everything.
-          lockProductAccess();
+          // says the trial has ended, immediately switch to the same
+          // full locked wall used by the usage check.
+          accessLockedRef.current = true;
+          reportsRequestIdRef.current += 1;
+          openReportRequestIdRef.current += 1;
+          reportsAbortRef.current?.abort();
+          openReportAbortRef.current?.abort();
+
+          setTrialExpired(true);
+          setUserPlan("free");
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setReportsLoading(false);
+          setReportsError("");
+          setReportOpenError("");
+          setNewAnalysisMode(false);
+          setFile(null);
+          setAnalyzing(false);
+          setSyncing(false);
+          setSyncMessage("");
+          setShowUpgrade(true);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
           return;
         }
 
@@ -722,13 +711,40 @@ export default function Dashboard() {
     // `can_analyze` must NEVER be used as the global product lock because
     // a paid Starter/Pro user can exhaust analysis quota while retaining
     // access to existing reports and other entitled product features.
-    const productLocked =
+    //
+    // IMPORTANT: fail closed on unknown/stale plan values.
+    // An expired account must never remain accessible merely because the
+    // backend happens to return plan="trial" without an active trial flag.
+    const serverLocked =
       u?.product_locked === true ||
       u?.trial_expired === true;
 
+    const rawPlan = String(u?.plan || "").trim().toLowerCase();
+    const paidPlan =
+      rawPlan === "starter" ||
+      rawPlan === "pro";
+
+    const activeTrial =
+      u?.trial === true &&
+      !serverLocked &&
+      Number(u?.trial_days_left ?? 0) > 0;
+
+    // Only these states are allowed to access the product:
+    //   - paid Starter
+    //   - paid Pro
+    //   - an explicitly active trial
+    //
+    // Anything else is treated as locked. This prevents stale "trial"
+    // plan values from exposing report history after refresh.
+    const productLocked =
+      serverLocked ||
+      (!paidPlan && !activeTrial);
+
     const effectivePlan = productLocked
       ? "free"
-      : (u?.trial ? "pro" : (u?.plan || "free"));
+      : paidPlan
+        ? rawPlan
+        : "pro"; // active trial gets Pro-level trial features
 
     setUsageLoaded(true);
     setUsageError("");
@@ -736,8 +752,8 @@ export default function Dashboard() {
     setPlanFeatures(u?.plan_features || {});
     setTrialExpired(productLocked);
 
-    if (u?.trial && u?.trial_days_left) {
-      setTrialDaysLeft(u.trial_days_left);
+    if (activeTrial) {
+      setTrialDaysLeft(Number(u.trial_days_left));
     } else {
       setTrialDaysLeft(null);
     }
@@ -907,11 +923,8 @@ export default function Dashboard() {
           "Payment received — we're still confirming your subscription. Please refresh in a moment."
         );
         setShowUpgrade(false);
-      } else if (
-        lastUsage?.trial_expired === true ||
-        lastUsage?.product_locked === true
-      ) {
-        lockProductAccess();
+      } else if (lastUsage?.trial_expired && !lastUsage?.trial) {
+        setShowUpgrade(true);
       }
     } finally {
       if (activationRequired) {
@@ -991,15 +1004,7 @@ export default function Dashboard() {
       );
 
       if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        const detail =
-          typeof errorData?.detail === "string"
-            ? errorData.detail
-            : errorData?.detail?.message || `Failed to load stores (${res.status})`;
-
-        const error = new Error(detail) as Error & { status?: number };
-        error.status = res.status;
-        throw error;
+        throw new Error(`Failed to load stores (${res.status})`);
       }
 
       const storeData = await res.json();
@@ -1007,30 +1012,8 @@ export default function Dashboard() {
       if (!accessLockedRef.current && Array.isArray(storeData?.stores)) {
         setStores(storeData.stores);
       }
-    } catch (err: any) {
+    } catch (err) {
       console.warn("Failed loading stores:", err);
-
-      const message = err?.message || "";
-      const status = err?.status;
-
-      if (status === 401 || /Authentication session expired/i.test(message)) {
-        accessLockedRef.current = true;
-        setUsageLoaded(false);
-        setStores([]);
-        setSelectedReport(null);
-        setComparisonReport(null);
-        setReports([]);
-        setReportOpenError("Your login session has expired. Please log in again.");
-        setNewAnalysisMode(false);
-        setFile(null);
-      } else if (
-        status === 403 &&
-        /free trial has ended|choose a paid plan|trial.*ended|trial_expired|product_locked|access denied/i.test(
-          message
-        )
-      ) {
-        lockProductAccess();
-      }
     } finally {
       window.clearTimeout(storeTimeoutId);
     }
@@ -1109,7 +1092,6 @@ export default function Dashboard() {
 
         if (status === 401 || /Authentication session expired/i.test(message)) {
           accessLockedRef.current = true;
-          setUsageLoaded(false);
           setSelectedReport(null);
           setComparisonReport(null);
           setReports([]);
@@ -1123,12 +1105,23 @@ export default function Dashboard() {
         }
 
         if (
-          status === 403 &&
-          /free trial has ended|choose a paid plan|trial.*ended|trial_expired|product_locked|access denied/i.test(
-            message
-          )
+          /free trial has ended/i.test(message) ||
+          /choose a paid plan/i.test(message) ||
+          /trial.*ended/i.test(message)
         ) {
-          lockProductAccess();
+          accessLockedRef.current = true;
+          setTrialExpired(true);
+          setUserPlan("free");
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setNewAnalysisMode(false);
+          setFile(null);
+          setShowUpgrade(true);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
           return;
         }
 
@@ -1240,7 +1233,6 @@ export default function Dashboard() {
 
         if (res.status === 401) {
           accessLockedRef.current = true;
-          setUsageLoaded(false);
           setSelectedReport(null);
           setComparisonReport(null);
           setReports([]);
@@ -1258,10 +1250,7 @@ export default function Dashboard() {
           (
             /free trial has ended/i.test(detail) ||
             /choose a paid plan/i.test(detail) ||
-            /trial.*ended/i.test(detail) ||
-            /trial_expired/i.test(detail) ||
-            /product_locked/i.test(detail) ||
-            /access denied/i.test(detail)
+            /trial.*ended/i.test(detail)
           )
         ) {
           accessLockedRef.current = true;
@@ -1318,10 +1307,8 @@ export default function Dashboard() {
 
     const shop = getValidShop();
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
-    // The server-side Shopify connect route resolves the authenticated
-    // Supabase user itself. Do not trust or forward a browser-supplied user_id.
     window.location.assign(
-      `/api/shopify/connect?shop=${encodeURIComponent(shop)}`
+      `/api/shopify/connect?shop=${encodeURIComponent(shop)}&user_id=${encodeURIComponent(userId)}`
     );
 };
 
@@ -1345,19 +1332,7 @@ export default function Dashboard() {
         `${API_BASE}/shopify/sync?shop=${encodeURIComponent(shop)}`,
         { method: "POST", headers }
       );
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        const detail =
-          typeof errorData?.detail === "string"
-            ? errorData.detail
-            : errorData?.detail?.message || `Sync failed (${res.status})`;
-
-        const error = new Error(detail) as Error & { status?: number };
-        error.status = res.status;
-        throw error;
-      }
-
+      if (!res.ok) throw new Error("Sync failed");
       const data = await res.json();
       const syncJobId = data.job_id || data.jobId;
       if (!syncJobId) throw new Error("Missing job id");
@@ -1373,29 +1348,11 @@ export default function Dashboard() {
       setSyncMessage("Sync complete ✓");
     } catch (err: any) {
       console.error(err);
-
-      const message = err?.message || "";
-      if (err?.status === 401 || /Authentication session expired/i.test(message)) {
-        accessLockedRef.current = true;
-        setUsageLoaded(false);
-        setSelectedReport(null);
-        setComparisonReport(null);
-        setReports([]);
-        setReportOpenError("Your login session has expired. Please log in again.");
-        setNewAnalysisMode(false);
-        setFile(null);
-      } else if (
-        err?.status === 403 &&
-        /free trial has ended|choose a paid plan|trial.*ended|trial_expired|product_locked|access denied/i.test(
-          message
-        )
-      ) {
-        lockProductAccess();
-      } else {
-        setSyncMessage(
-          message || "Sync failed"
-        );
-      }
+      setSyncMessage(
+        err?.status === 401 || /Authentication session expired/i.test(err?.message || "")
+          ? "Your login session has expired. Please log in again."
+          : "Sync failed"
+      );
     } finally {
       setSyncing(false);
       setTimeout(() => setSyncMessage(""), 2500);
@@ -1403,18 +1360,7 @@ export default function Dashboard() {
   };
 
   const disconnectStore = async (shop: string) => {
-    if (
-      !shop ||
-      !usageLoaded ||
-      trialExpired ||
-      accessLockedRef.current ||
-      userPlan === "free"
-    ) {
-      return;
-    }
-
     if (!confirm(`Disconnect ${shop}?`)) return;
-
     try {
       const headers = await getAuthHeaders({
         "Content-Type": "application/json",
@@ -1423,35 +1369,12 @@ export default function Dashboard() {
       const res = await fetch(`${API_BASE}/shopify/disconnect`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ shop }),
+        body: JSON.stringify({ shop, user_id: user?.id }),
       });
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        const detail =
-          typeof errorData?.detail === "string"
-            ? errorData.detail
-            : errorData?.detail?.message || "Disconnect failed";
-
-        const error = new Error(detail) as Error & { status?: number };
-        error.status = res.status;
-        throw error;
-      }
+      if (!res.ok) throw new Error("Disconnect failed");
       setStores(prev => prev.filter(s => s.shop !== shop));
-    } catch (err: any) {
-      const message = err?.message || "";
-
-      if (
-        err?.status === 403 &&
-        /free trial has ended|choose a paid plan|trial.*ended|trial_expired|product_locked|access denied/i.test(
-          message
-        )
-      ) {
-        lockProductAccess();
-        return;
-      }
-
-      alert(message || "Failed to disconnect store");
+    } catch (err) {
+      alert("Failed to disconnect store");
     }
   };
 
@@ -1599,32 +1522,24 @@ export default function Dashboard() {
   
       {/* SIDEBAR */}
       <ReportsSidebar
-        reports={usageLoaded && !trialExpired && userPlan !== "free" ? reports : []}
+        reports={hasProductAccess ? reports : []}
         reportsLoading={
           !usageLoaded ||
-          (!trialExpired && userPlan !== "free" && reportsLoading)
+          (hasProductAccess && reportsLoading)
         }
         reportsError={
-          usageLoaded && !trialExpired && userPlan !== "free"
+          hasProductAccess
             ? reportsError
             : ""
         }
         onRetryReports={() => {
-          if (
-            userId &&
-            usageLoaded &&
-            !trialExpired &&
-            !accessLockedRef.current &&
-            userPlan !== "free"
-          ) {
-            void loadReports(userId);
-          }
+          if (userId) void loadReports(userId);
         }}
         selectedReport={selectedReport}
         openReport={openReport}
         hasConnectedStore={hasConnectedStore}
         handleLogout={handleLogout}
-        reportsLocked={trialExpired || (usageLoaded && userPlan === "free")}
+        reportsLocked={usageLoaded && !hasProductAccess}
         onUpgradeClick={() => setShowUpgrade(true)}
       />
       
@@ -1662,7 +1577,7 @@ export default function Dashboard() {
               </div>
             )}        
             {/* Shopify connect bar */}
-            {usageLoaded && !trialExpired && userPlan !== "free" && (
+            {hasProductAccess && (
 <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <Store size={13} className="text-slate-500 flex-shrink-0" />
               <input
@@ -1700,7 +1615,7 @@ export default function Dashboard() {
             )}
         
             {/* New Analysis */}
-            {usageLoaded && !trialExpired && userPlan !== "free" && selectedReport && (
+            {hasProductAccess && selectedReport && (
               <button
                 onClick={() => {
                   openReportAbortRef.current?.abort();
@@ -1719,7 +1634,7 @@ export default function Dashboard() {
             )}
         
             {/* PDF Download */}
-            {usageLoaded && !trialExpired && userPlan !== "free" && selectedReport && (
+            {hasProductAccess && selectedReport && (
                  <DownloadReport
                 reportId={selectedReport.session_id || (selectedReport as any).id || ""}
                 plan={userPlan}
@@ -1728,7 +1643,7 @@ export default function Dashboard() {
               />
             )}     
             {/* CSV upload */}
-            {usageLoaded && !trialExpired && userPlan !== "free" && (
+            {hasProductAccess && (
             <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 cursor-pointer hover:text-white transition-colors">
                 <UploadCloud size={13} />
@@ -1864,7 +1779,7 @@ export default function Dashboard() {
                 </button>
               )}
             </div>
-          ) : trialExpired || userPlan === "free" ? (
+          ) : !hasProductAccess ? (
             <TrialExpiredWall onUpgradeClick={() => setShowUpgrade(true)} />
           ) : reportsLoading && reports.length === 0 ? (
             <DashboardSkeleton />
