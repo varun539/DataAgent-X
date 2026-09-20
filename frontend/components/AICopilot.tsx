@@ -1,9 +1,10 @@
-"use client";
 
+"use client";
 import { useEffect, useRef, useState } from "react";
 import { Bot, Loader2, Send, Sparkles, User, Wand2, FileText, Check, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import LockedFeature from "@/components/LockedFeature";
+import { supabase } from "@/lib/supabase";
 
 interface AICopilotProps {
   report: any;
@@ -79,9 +80,11 @@ const conversationSets = [
 function CopilotUI({
   report,
   onQAUpdate,
+  onUpgradeClick,
 }: {
   report: any;
   onQAUpdate?: (qa: QAItem[]) => void;
+  onUpgradeClick?: () => void;
 }) {
   const [message,  setMessage]  = useState("");
   const [loading,  setLoading]  = useState(false);
@@ -106,20 +109,43 @@ function CopilotUI({
 
   const sendMessage = async (prompt?: string) => {
     const finalMessage = prompt || message;
-    if (!finalMessage.trim()) return;
+    if (!finalMessage.trim() || loading) return;
 
-    const updatedMessages: ChatMessage[] = [
-      ...messages,
-      { role: "user", content: finalMessage },
-    ];
-    setMessages(updatedMessages);
-    setMessage("");
     setLoading(true);
 
     try {
+      // The backend /chat endpoint is authenticated.
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+
+      if (sessionError || !session?.access_token) {
+        setMessages(prev => [
+          ...prev,
+          {
+            role: "assistant",
+            content: "Your session has expired. Please sign in again.",
+            questionText: finalMessage,
+          },
+        ]);
+        return;
+      }
+
+      const updatedMessages: ChatMessage[] = [
+        ...messages,
+        { role: "user", content: finalMessage },
+      ];
+
+      setMessages(updatedMessages);
+      setMessage("");
+
       const res = await fetch(`${API_BASE}/chat/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
         body: JSON.stringify({
           message: finalMessage,
           history: updatedMessages.map(m => ({ role: m.role, content: m.content })),
@@ -172,7 +198,41 @@ function CopilotUI({
         }),
       });
 
-      if (!res.ok) throw new Error("Chat request failed");
+      if (res.status === 401) {
+        setMessages(prev => [
+          ...prev,
+          {
+            role: "assistant",
+            content: "Your session has expired. Please sign in again.",
+            questionText: finalMessage,
+          },
+        ]);
+        return;
+      }
+
+      if (res.status === 403) {
+        const errorData = await res.json().catch(() => ({}));
+        const message =
+          errorData?.detail ||
+          "AI Business Copilot is locked for your current plan or trial status.";
+
+        setMessages(prev => [
+          ...prev,
+          {
+            role: "assistant",
+            content: message,
+            questionText: finalMessage,
+          },
+        ]);
+
+        onUpgradeClick?.();
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error("Chat request failed");
+      }
+
       const data = await res.json();
 
       setMessages(prev => [...prev, {
@@ -357,5 +417,11 @@ export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgrade
     );
   }
 
-  return <CopilotUI report={report} onQAUpdate={onQAUpdate} />;
+  return (
+    <CopilotUI
+      report={report}
+      onQAUpdate={onQAUpdate}
+      onUpgradeClick={onUpgradeClick}
+    />
+  );
 }
