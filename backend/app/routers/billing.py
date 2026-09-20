@@ -283,6 +283,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": TRIAL_DAYS,
+                "trial_expired": False,
+                "product_locked": False,
                 "message": (
                     f"🎉 You have {TRIAL_DAYS} days "
                     "of free Pro access!"
@@ -313,6 +315,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": limit,
                 "trial": False,
                 "trial_days_left": 0,
+                "trial_expired": False,
+                "product_locked": False,
             }
 
         # Free plan but still in trial
@@ -324,6 +328,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": days_left,
+                "trial_expired": False,
+                "product_locked": False,
                 "message": (
                     f"🎉 {days_left} days left in your free trial!"
                     if days_left > 1
@@ -345,6 +351,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "trial": False,
             "trial_days_left": 0,
             "trial_expired": True,
+            "product_locked": True,
             "message": (
                 "Your free trial has ended. Choose a paid plan to continue."
             ),
@@ -362,6 +369,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "limit": 0,
             "trial": False,
             "trial_expired": False,
+            "product_locked": True,
             "message": "Unable to verify account access. Please try again.",
         }
 
@@ -1666,7 +1674,10 @@ async def get_usage(
     ),
 ):
     """
-    Return usage state for the authenticated user.
+    Return the authoritative usage/access state for the authenticated user.
+
+    The trial decision is delegated to check_usage_limit() so there is only
+    one time-based expiry calculation for the product.
 
     Security:
     - No user_id path parameter.
@@ -1676,88 +1687,18 @@ async def get_usage(
     user_id = current_user_id
 
     try:
-        sb = _supabase()
-
-        resp = (
-            sb.table("usage")
-            .select("*")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-
-        rows = resp.data or []
-
-        if not rows:
-            return {
-                "plan": "trial",
-                "analyses_used": 0,
-                "analyses_limit": 999999,
-                "can_analyze": True,
-                "trial": True,
-                "trial_days_left": TRIAL_DAYS,
-            }
-
-        row = rows[0]
-
-        plan = row.get(
-            "plan",
-            "free",
-        )
-
-        used = row.get(
-            "analyses_used",
-            0,
-        )
-
-        limit = row.get(
-            "analyses_limit",
-            3,
-        )
-
-        trial_start = (
-            row.get("trial_start")
-            or row.get("created_at")
-        )
-
-        in_trial = (
-            _is_in_trial(trial_start)
-            and plan not in (
-                "starter",
-                "pro",
-            )
-        )
-
-        days_left = (
-            _get_trial_days_left(
-                trial_start
-            )
-            if in_trial
-            else 0
-        )
-
-        trial_expired = (not in_trial) and plan == "free"
+        access = check_usage_limit(user_id)
 
         return {
-            "plan": (
-                "trial"
-                if in_trial
-                else plan
-            ),
-            "analyses_used": used,
-            "analyses_limit": (
-                999999
-                if in_trial
-                else limit
-            ),
-            "can_analyze": (
-                True
-                if in_trial
-                else (False if trial_expired else used < limit)
-            ),
-            "trial": in_trial,
-            "trial_days_left": days_left,
-            "trial_expired": trial_expired,
+            "plan": access.get("plan", "free"),
+            "analyses_used": access.get("used", 0),
+            "analyses_limit": access.get("limit", 3),
+            "can_analyze": access.get("allowed", False),
+            "trial": access.get("trial", False),
+            "trial_days_left": access.get("trial_days_left", 0),
+            "trial_expired": access.get("trial_expired", False),
+            "product_locked": access.get("product_locked", False),
+            "message": access.get("message"),
         }
 
     except Exception:
@@ -1783,7 +1724,7 @@ async def get_trial_status(
     ),
 ):
     """
-    Get trial status for the authenticated user.
+    Return the authoritative trial/access state for the authenticated user.
 
     Security:
     - No user_id path parameter.
@@ -1793,68 +1734,14 @@ async def get_trial_status(
     user_id = current_user_id
 
     try:
-        sb = _supabase()
-
-        resp = (
-            sb.table("usage")
-            .select("*")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-
-        rows = resp.data or []
-
-        if not rows:
-            return {
-                "in_trial": True,
-                "days_left": TRIAL_DAYS,
-                "plan": "trial",
-                "trial_expired": False,
-            }
-
-        row = rows[0]
-
-        plan = row.get(
-            "plan",
-            "free",
-        )
-
-        trial_start = (
-            row.get("trial_start")
-            or row.get("created_at")
-        )
-
-        in_trial = (
-            _is_in_trial(trial_start)
-            and plan not in (
-                "starter",
-                "pro",
-            )
-        )
-
-        days_left = (
-            _get_trial_days_left(
-                trial_start
-            )
-        )
+        access = check_usage_limit(user_id)
 
         return {
-            "in_trial": in_trial,
-            "days_left": (
-                days_left
-                if in_trial
-                else 0
-            ),
-            "plan": (
-                "trial"
-                if in_trial
-                else plan
-            ),
-            "trial_expired": (
-                not in_trial
-                and plan == "free"
-            ),
+            "in_trial": access.get("trial", False),
+            "days_left": access.get("trial_days_left", 0),
+            "plan": access.get("plan", "free"),
+            "trial_expired": access.get("trial_expired", False),
+            "product_locked": access.get("product_locked", False),
         }
 
     except Exception:
