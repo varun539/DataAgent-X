@@ -456,26 +456,40 @@ export default function Dashboard() {
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
   const accessLockedRef = useRef(false);
+  const dashboardLoadRef = useRef<{ uid: string; promise: Promise<void> | null }>({
+    uid: "",
+    promise: null,
+  });
+  const billingInitUserRef = useRef("");
 
-  const getAuthHeaders = async (extra: Record<string, string> = {}) => {
-    const {
-      data: { session },
-      error,
-    } = await supabase.auth.getSession();
+  const getAuthHeaders = async (
+    extra: Record<string, string> = {},
+    accessToken?: string,
+  ) => {
+    let token = accessToken;
 
-    if (error || !session?.access_token) {
-      throw new Error("Authentication session expired. Please log in again.");
+    if (!token) {
+      const {
+        data: { session },
+        error,
+      } = await supabase.auth.getSession();
+
+      if (error || !session?.access_token) {
+        throw new Error("Authentication session expired. Please log in again.");
+      }
+
+      token = session.access_token;
     }
 
     return {
       Accept: "application/json",
-      Authorization: `Bearer ${session.access_token}`,
+      Authorization: `Bearer ${token}`,
       ...extra,
     };
   };
 
-  const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal) => {
-    const headers = await getAuthHeaders();
+  const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal, accessToken?: string) => {
+    const headers = await getAuthHeaders({}, accessToken);
 
     const res = await fetch(
       `${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`,
@@ -507,8 +521,8 @@ export default function Dashboard() {
     return data as { reports: ReportMeta[] };
   };
 
-  const _fetchReport = async (reportId: string, signal?: AbortSignal) => {
-    const headers = await getAuthHeaders();
+  const _fetchReport = async (reportId: string, signal?: AbortSignal, accessToken?: string) => {
+    const headers = await getAuthHeaders({}, accessToken);
 
     const res = await fetch(`${API_BASE}/analyze/report/${reportId}`, {
       signal,
@@ -531,8 +545,8 @@ export default function Dashboard() {
     return res.json();
   };
 
-  const _pollSyncStatus = async (jobIdValue: string) => {
-    const headers = await getAuthHeaders();
+  const _pollSyncStatus = async (jobIdValue: string, accessToken?: string) => {
+    const headers = await getAuthHeaders({}, accessToken);
     const res = await fetch(
       `${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`,
       { headers }
@@ -541,7 +555,7 @@ export default function Dashboard() {
     return res.json();
   };
 
-  const loadReports = async (uid: string) => {
+  const loadReports = async (uid: string, accessToken?: string) => {
     if (!uid || accessLockedRef.current) return;
 
     const requestId = ++reportsRequestIdRef.current;
@@ -574,7 +588,7 @@ export default function Dashboard() {
       );
 
       try {
-        const data = await _fetchReports(uid, 20, controller.signal);
+        const data = await _fetchReports(uid, 20, controller.signal, accessToken);
 
         if (
           requestId !== reportsRequestIdRef.current ||
@@ -638,8 +652,8 @@ export default function Dashboard() {
     setReportsLoading(false);
   };
 
-  const _fetchUsage = async (uid: string, signal?: AbortSignal) => {
-    const headers = await getAuthHeaders();
+  const _fetchUsage = async (uid: string, signal?: AbortSignal, accessToken?: string) => {
+    const headers = await getAuthHeaders({}, accessToken);
 
     const res = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
       signal,
@@ -715,7 +729,7 @@ export default function Dashboard() {
     return effectivePlan;
   };
 
-  const loadUsage = async (uid: string) => {
+  const loadUsage = async (uid: string, accessToken?: string) => {
     const activationRequired =
       upgraded &&
       (upgradedPlan === "starter" || upgradedPlan === "pro");
@@ -742,7 +756,7 @@ export default function Dashboard() {
         const timeoutId = window.setTimeout(() => controller.abort(), 10000);
 
         try {
-          const u = await _fetchUsage(uid, controller.signal);
+          const u = await _fetchUsage(uid, controller.signal, accessToken);
           lastUsage = u;
           const plan = applyUsage(u);
 
@@ -854,71 +868,125 @@ export default function Dashboard() {
     }
   };
 
-  const loadDashboard = async (uid: string) => {
+  const loadDashboard = async (
+    uid: string,
+    accessToken?: string,
+    initializeBilling = false,
+  ) => {
     if (!uid) return;
-    // Do not block dashboard data on a second Supabase session lookup.
-    // Billing initialization is best-effort and runs independently.
-    void supabase.auth
-      .getSession()
-      .then(({ data: { session } }) => {
-        if (!session?.access_token) return;
-        return fetch(`${API_BASE}/billing/init-user`, {
+
+    // Multiple callers can legitimately request a refresh at the same time
+    // (initial auth + SIGNED_IN, analysis completion, Shopify sync). Reuse the
+    // same in-flight dashboard load instead of creating duplicate API bursts.
+    if (
+      dashboardLoadRef.current.uid === uid &&
+      dashboardLoadRef.current.promise
+    ) {
+      return dashboardLoadRef.current.promise;
+    }
+
+    const promise = (async () => {
+      let token = accessToken;
+
+      if (!token) {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
+
+        if (error || !session?.access_token) {
+          throw new Error("Authentication session expired. Please log in again.");
+        }
+
+        token = session.access_token;
+      }
+
+      // Billing initialization is only needed once per authenticated user
+      // session. Do not repeat it after every analysis or Shopify sync refresh.
+      if (initializeBilling && billingInitUserRef.current !== uid) {
+        billingInitUserRef.current = uid;
+        void fetch(`${API_BASE}/billing/init-user`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${token}`,
           },
+        }).catch((err) => {
+          // Billing init is best-effort; usage remains the authoritative
+          // source for the user's current access/plan state.
+          console.warn("Billing initialization skipped:", err);
         });
-      })
-      .catch((err) => {
-        console.warn("Billing initialization skipped:", err);
-      });
+      }
 
-    // Reports and usage are independent. Start both immediately.
-    const reportsPromise = loadReports(uid);
-    const usagePromise = loadUsage(uid);
+      // Reports and usage are independent. Start both immediately, reusing
+      // the same authenticated token so this refresh does not perform extra
+      // Supabase session lookups in each request helper.
+      const reportsPromise = loadReports(uid, token);
+      const usagePromise = loadUsage(uid, token);
 
-    // Shopify is deliberately background-only and cannot block dashboard readiness.
-    const storeController = new AbortController();
-    const storeTimeoutId = window.setTimeout(
-      () => storeController.abort(),
-      12000
-    );
+      // Shopify is deliberately background-only and cannot block dashboard
+      // readiness. It also reuses the same token as the other requests.
+      const storeController = new AbortController();
+      const storeTimeoutId = window.setTimeout(
+        () => storeController.abort(),
+        12000,
+      );
 
-    const storesPromise = getAuthHeaders()
-      .then((headers) =>
-        fetch(
-          `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
-          {
-            signal: storeController.signal,
-            cache: "no-store",
-            headers,
-          }
+      const storesPromise = getAuthHeaders({}, token)
+        .then((headers) =>
+          fetch(
+            `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
+            {
+              signal: storeController.signal,
+              cache: "no-store",
+              headers,
+            },
+          ),
         )
-      )
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Failed to load stores (${res.status})`);
-        return res.json();
-      })
-      .then((storeData) => {
-        if (storeData && Array.isArray(storeData.stores)) {
-          setStores(storeData.stores);
-        }
-      })
-      .catch((err) => {
-        console.warn("Failed loading stores:", err);
-      })
-      .finally(() => window.clearTimeout(storeTimeoutId));
+        .then(async (res) => {
+          if (!res.ok) {
+            const errorData = await res.json().catch(() => ({}));
+            const detail =
+              typeof errorData?.detail === "string"
+                ? errorData.detail
+                : errorData?.detail?.message ||
+                  `Failed to load stores (${res.status})`;
+            const error = new Error(detail) as Error & { status?: number };
+            error.status = res.status;
+            throw error;
+          }
+          return res.json();
+        })
+        .then((storeData) => {
+          if (storeData && Array.isArray(storeData.stores)) {
+            setStores(storeData.stores);
+          }
+        })
+        .catch((err) => {
+          console.warn("Failed loading stores:", err);
+        })
+        .finally(() => window.clearTimeout(storeTimeoutId));
 
-    // The shell is already visible. Do not make the entire page wait on remote data.
-    // ReportsSidebar and the content area each render their own loading/error states.
-    void reportsPromise.catch((err) => {
-      console.warn("Reports load failed:", err);
-    });
-    void usagePromise.catch((err) => {
-      console.warn("Usage load failed:", err);
-    });
-    void storesPromise;
+      // The shell is already visible. Do not make the entire page wait on
+      // remote data. Each section owns its loading/error state.
+      void reportsPromise.catch((err) => {
+        console.warn("Reports load failed:", err);
+      });
+      void usagePromise.catch((err) => {
+        console.warn("Usage load failed:", err);
+      });
+      void storesPromise;
+    })();
+
+    dashboardLoadRef.current = { uid, promise };
+
+    try {
+      await promise;
+    } finally {
+      if (dashboardLoadRef.current.promise === promise) {
+        dashboardLoadRef.current = { uid: "", promise: null };
+      }
+    }
   };
 
   const openReport = async (
@@ -941,6 +1009,9 @@ export default function Dashboard() {
     setReportOpenError("");
 
     try {
+      const headers = await getAuthHeaders();
+      const accessToken = headers.Authorization.replace(/^Bearer\s+/i, "");
+
       // Use the list that was actually fetched when auto-opening the first
       // report. This avoids stale React state during the same refresh.
       const listForComparison = reportListOverride || reports;
@@ -948,7 +1019,7 @@ export default function Dashboard() {
         r => r.id === reportId
       );
 
-      const current = await _fetchReport(reportId, controller.signal);
+      const current = await _fetchReport(reportId, controller.signal, accessToken);
 
       if (
         requestId !== openReportRequestIdRef.current ||
@@ -970,7 +1041,7 @@ export default function Dashboard() {
       const prev = listForComparison[currentIndex + 1];
 
       if (prev?.id) {
-        const previous = await _fetchReport(prev.id, controller.signal);
+        const previous = await _fetchReport(prev.id, controller.signal, accessToken);
 
         if (
           requestId !== openReportRequestIdRef.current ||
@@ -1230,6 +1301,7 @@ export default function Dashboard() {
     setSyncing(true); setSyncMessage("Starting sync...");
     try {
       const headers = await getAuthHeaders();
+      const accessToken = headers.Authorization.replace(/^Bearer\s+/i, "");
       const res = await fetch(
         `${API_BASE}/shopify/sync?shop=${encodeURIComponent(shop)}`,
         { method: "POST", headers }
@@ -1242,7 +1314,7 @@ export default function Dashboard() {
       setSyncMessage("Analyzing your store...");
       let done = false;
       while (!done) {
-        const status = await _pollSyncStatus(syncJobId);
+        const status = await _pollSyncStatus(syncJobId, accessToken);
         if (status.status === "completed") { await loadDashboard(userId); done = true; }
         else if (status.status === "failed") throw new Error(status.error_message || "Sync failed");
         else await new Promise(r => setTimeout(r, 3000));
@@ -1356,7 +1428,7 @@ export default function Dashboard() {
 
         if (!loadingData) {
           loadingData = true;
-          await loadDashboard(data.session.user.id);
+          await loadDashboard(data.session.user.id, data.session.access_token, true);
           loadingData = false;
         }
       } catch (err) {
@@ -1383,7 +1455,7 @@ export default function Dashboard() {
         setCheckingSession(false);
         if (!loadingData) {
           loadingData = true;
-          await loadDashboard(session.user.id);
+          await loadDashboard(session.user.id, session.access_token, true);
           loadingData = false;
         }
       }
