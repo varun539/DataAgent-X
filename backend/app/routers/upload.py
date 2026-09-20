@@ -1,14 +1,18 @@
-"""
-DataAgent X — upload.py (FINAL PRODUCTION SAFE)
-"""
-
 from __future__ import annotations
-import io, logging, asyncio, uuid
+
+import asyncio
+import io
+import logging
+import re
+import uuid
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
+from app.core.auth import get_current_user_id
+from app.routers.billing import check_usage_limit
 
 logger = logging.getLogger("dataagentx.upload")
 router = APIRouter()
@@ -16,21 +20,60 @@ router = APIRouter()
 MAX_SIZE_BYTES = 50 * 1024 * 1024
 MIN_ROWS = 10
 SAMPLE_SIZE = 2000
-MAX_COLUMNS = 100   # 💀 prevent explosion
+MAX_COLUMNS = 100
+
+
+# ───────── ACCESS CONTROL ─────────
+
+def _require_upload_access(user_id: str) -> dict[str, Any]:
+    """Block expired unpaid users while preserving paid-plan quota semantics."""
+    access = check_usage_limit(user_id)
+
+    if access.get("trial_expired") is True:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired",
+                "message": (
+                    "Your free trial has ended. "
+                    "Choose a paid plan to continue."
+                ),
+            },
+        )
+
+    if access.get("plan") == "unknown":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "access_verification_failed",
+                "message": (
+                    "Unable to verify account access. Please try again."
+                ),
+            },
+        )
+
+    return access
+
 
 # ───────── HELPERS ─────────
 
-def _safe_num(v):
+def _safe_num(v: Any) -> float | None:
     try:
-        return round(float(v), 3)
-    except:
+        value = float(v)
+        if not np.isfinite(value):
+            return None
+        return round(value, 3)
+    except (TypeError, ValueError):
         return None
 
-def _find_col(df, keys):
-    for c in df.columns:
-        if any(k in c.lower() for k in keys):
-            return c
+
+def _find_col(df: pd.DataFrame, keys: list[str]) -> str | None:
+    for col in df.columns:
+        col_text = str(col).lower()
+        if any(key in col_text for key in keys):
+            return str(col)
     return None
+
 
 def _col_type(series: pd.Series) -> str:
     if pd.api.types.is_numeric_dtype(series):
@@ -40,72 +83,89 @@ def _col_type(series: pd.Series) -> str:
 
     try:
         parsed = pd.to_datetime(sample, errors="coerce")
-        if parsed.notna().mean() > 0.8:
+        if len(sample) > 0 and parsed.notna().mean() > 0.8:
             return "datetime"
-    except:
+    except Exception:
         pass
 
     return "categorical"
 
-def _read_csv_safe(content: bytes):
+
+def _read_csv_safe(content: bytes) -> pd.DataFrame:
     return pd.read_csv(io.BytesIO(content), low_memory=False)
+
+
+def _safe_filename(filename: str | None) -> str:
+    name = (filename or "upload.csv").strip()
+    name = name.replace("\\", "_").replace("/", "_")
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+    name = name.strip("._") or "upload.csv"
+
+    if not name.lower().endswith(".csv"):
+        name = f"{name}.csv"
+
+    return name[:180]
+
 
 # ───────── EDA ENGINE ─────────
 
-def _run_eda(df: pd.DataFrame):
+def _run_eda(df: pd.DataFrame) -> dict[str, Any]:
     df_sample = df.sample(min(len(df), SAMPLE_SIZE), random_state=42)
 
     return {
         "profile": _profile(df_sample),
         "score_data": _quality(df_sample),
         "mode": _mode(df_sample),
-        "chart": _chart(df_sample)
+        "chart": _chart(df_sample),
     }
 
-def _profile(df: pd.DataFrame) -> list[dict]:
-    out = []
+
+def _profile(df: pd.DataFrame) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
 
     for col in df.columns:
-        s = df[col]
-        dtype = _col_type(s)
+        series = df[col]
+        dtype = _col_type(series)
 
-        prof = {
-            "name": col,
+        prof: dict[str, Any] = {
+            "name": str(col),
             "type": dtype,
-            "missing": round(s.isna().mean()*100,1),
-            "unique": int(s.nunique()),
-            "sample": [str(v) for v in s.dropna().head(3).tolist()],
+            "missing": round(float(series.isna().mean() * 100), 1),
+            "unique": int(series.nunique()),
+            "sample": [str(v) for v in series.dropna().head(3).tolist()],
         }
 
         if dtype == "numeric":
-            prof.update({
-                "min":  _safe_num(s.min()),
-                "max":  _safe_num(s.max()),
-                "mean": _safe_num(s.mean()),
-                "std":  _safe_num(s.std()),
-            })
+            prof.update(
+                {
+                    "min": _safe_num(series.min()),
+                    "max": _safe_num(series.max()),
+                    "mean": _safe_num(series.mean()),
+                    "std": _safe_num(series.std()),
+                }
+            )
 
         out.append(prof)
 
     return out
 
 
-def _quality(df):
+def _quality(df: pd.DataFrame) -> tuple[int, list[str]]:
     score = 100
-    issues = []
+    issues: list[str] = []
 
-    for c in df.columns:
-        miss = df[c].isna().mean()
+    for col in df.columns:
+        missing = float(df[col].isna().mean())
 
-        if miss > 0.30:
+        if missing > 0.30:
             score -= 15
-            issues.append(f"{c}: high missing ({miss:.0%})")
-        elif miss > 0.10:
+            issues.append(f"{col}: high missing ({missing:.0%})")
+        elif missing > 0.10:
             score -= 5
 
-    dup = df.duplicated().mean()
+    duplicate_rate = float(df.duplicated().mean())
 
-    if dup > 0.05:
+    if duplicate_rate > 0.05:
         score -= 10
         issues.append("High duplicate rows")
 
@@ -116,112 +176,173 @@ def _quality(df):
     return max(score, 10), issues
 
 
-def _mode(df):
-    cols = " ".join(df.columns).lower()
+def _mode(df: pd.DataFrame) -> str:
+    cols = " ".join(str(column).lower() for column in df.columns)
 
     if "customer" in cols and "date" in cols:
         return "churn"
 
-    if any(k in cols for k in ["sales","revenue","amount"]):
+    if any(k in cols for k in ("sales", "revenue", "amount")):
         return "revenue"
 
     return "general"
 
 
-def _chart(df):
+def _chart(df: pd.DataFrame) -> dict[str, Any]:
     try:
-        sales = _find_col(df, ["sales","revenue","amount","price"])
-        prod  = _find_col(df, ["product","category","item"])
-        date  = _find_col(df, ["date","time"])
+        sales = _find_col(df, ["sales", "revenue", "amount", "price"])
+        product = _find_col(df, ["product", "category", "item"])
+        date = _find_col(df, ["date", "time"])
 
-        # ── BAR CHART ──
-        if sales and prod:
-            g = df.groupby(prod)[sales].sum().nlargest(10)
+        if sales and product:
+            numeric_sales = pd.to_numeric(df[sales], errors="coerce")
+            grouped = (
+                pd.DataFrame(
+                    {
+                        "__group": df[product].astype(str),
+                        "__value": numeric_sales,
+                    }
+                )
+                .dropna(subset=["__value"])
+                .groupby("__group")["__value"]
+                .sum()
+                .nlargest(10)
+            )
+
             return {
-                "type":"bar",
-                "data":[{"label":str(i),"value":_safe_num(v)} for i,v in g.items()]
+                "type": "bar",
+                "data": [
+                    {"label": str(i), "value": _safe_num(v)}
+                    for i, v in grouped.items()
+                ],
             }
 
-        # ── LINE CHART (FIXED) ──
         if sales and date:
-            tmp = df.copy()
-            tmp["__date"] = pd.to_datetime(tmp[date], errors="coerce").dt.date
+            temp = df.copy()
+            temp["__date"] = pd.to_datetime(
+                temp[date], errors="coerce", utc=True
+            ).dt.date
+            temp["__sales"] = pd.to_numeric(
+                temp[sales], errors="coerce"
+            )
 
-            g = tmp.groupby("__date")[sales].sum().dropna().head(50)
+            grouped = (
+                temp.dropna(subset=["__date", "__sales"])
+                .groupby("__date")["__sales"]
+                .sum()
+                .head(50)
+            )
 
             return {
-                "type":"line",
-                "data":[{"label":str(i),"value":_safe_num(v)} for i,v in g.items()]
+                "type": "line",
+                "data": [
+                    {"label": str(i), "value": _safe_num(v)}
+                    for i, v in grouped.items()
+                ],
             }
 
-        # ── HISTOGRAM ──
-        num = df.select_dtypes(include=np.number).columns
+        numeric_columns = df.select_dtypes(include=np.number).columns
 
-        if len(num):
-            col = num[0]
-            vals = df[col].dropna()
+        if len(numeric_columns):
+            col = numeric_columns[0]
+            values = pd.to_numeric(df[col], errors="coerce").dropna()
 
-            if len(vals) == 0:
-                return {"type":None,"data":[]}
+            if len(values) == 0:
+                return {"type": None, "data": []}
 
-            hist, edges = np.histogram(vals, bins=10)
+            hist, edges = np.histogram(values, bins=10)
 
             return {
-                "type":"histogram",
-                "data":[
-                    {"label":f"{edges[i]:.1f}-{edges[i+1]:.1f}","value":int(hist[i])}
+                "type": "histogram",
+                "data": [
+                    {
+                        "label": f"{edges[i]:.1f}-{edges[i + 1]:.1f}",
+                        "value": int(hist[i]),
+                    }
                     for i in range(len(hist))
-                ]
+                ],
             }
 
-    except Exception as e:
-        logger.warning(f"Chart failed: {e}")
+    except Exception:
+        logger.exception("Chart generation failed")
 
-    return {"type":None,"data":[]}
+    return {"type": None, "data": []}
 
 
 # ───────── STORAGE (MOCK FOR NOW) ─────────
 
 async def upload_to_storage(content: bytes, filename: str) -> str:
     unique_id = uuid.uuid4().hex[:8]
-    return f"storage://dataagentx/{unique_id}_{filename}"
+    safe_name = _safe_filename(filename)
+    return f"storage://dataagentx/{unique_id}_{safe_name}"
 
 
 # ───────── ENDPOINT ─────────
 
 @router.post("/")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(
+    file: UploadFile = File(...),
+    current_user_id: str = Depends(get_current_user_id),
+):
+    # Backend access gate: expired users cannot bypass the dashboard.
+    _require_upload_access(current_user_id)
 
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(400, "CSV only")
+    filename = _safe_filename(file.filename)
+
+    if not filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="CSV only")
 
     content = await file.read()
 
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
     if len(content) > MAX_SIZE_BYTES:
-        raise HTTPException(400, "File too large")
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "File too large. Maximum size is "
+                f"{MAX_SIZE_BYTES // (1024 * 1024)}MB."
+            ),
+        )
 
     try:
         df = _read_csv_safe(content)
-    except:
-        raise HTTPException(400, "Invalid CSV format")
+    except Exception:
+        logger.exception("CSV parsing failed for user=%s", current_user_id)
+        raise HTTPException(status_code=400, detail="Invalid CSV format")
+
+    if df.empty:
+        raise HTTPException(status_code=400, detail="CSV contains no data rows")
 
     if len(df) < MIN_ROWS:
-        raise HTTPException(400, "Too few rows")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too few rows. Minimum is {MIN_ROWS}.",
+        )
 
-    # 💀 LIMIT COLUMNS
+    # Reject rather than silently truncating columns.
     if df.shape[1] > MAX_COLUMNS:
-        df = df.iloc[:, :MAX_COLUMNS]
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Too many columns. Maximum is {MAX_COLUMNS}, "
+                f"but this file contains {df.shape[1]}."
+            ),
+        )
 
-    # Upload file (mock)
-    file_url = await upload_to_storage(content, file.filename)
+    try:
+        file_url = await upload_to_storage(content, filename)
+    except Exception:
+        logger.exception("Storage upload failed for user=%s", current_user_id)
+        raise HTTPException(status_code=500, detail="Failed to store uploaded file")
 
-    # Run EDA async
     try:
         eda_results = await asyncio.to_thread(_run_eda, df)
         score, issues = eda_results["score_data"]
-    except Exception as e:
-        logger.exception("EDA failed")
-        raise HTTPException(500, str(e))
+    except Exception:
+        logger.exception("EDA failed for user=%s", current_user_id)
+        raise HTTPException(status_code=500, detail="Failed to analyze uploaded CSV")
 
     return {
         "status": "success",
@@ -233,5 +354,5 @@ async def upload_file(file: UploadFile = File(...)):
         "mode": eda_results["mode"],
         "chart": eda_results["chart"],
         "column_profiles": eda_results["profile"],
-        "ready": score >= 40
+        "ready": score >= 40,
     }
