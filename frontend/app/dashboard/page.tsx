@@ -1980,7 +1980,7 @@ export default function Dashboard() {
                   onUpgradeClick={() => setShowUpgrade(true)}
                 />
               </div>
-              {(userPlan === "free" || (selectedReport.money_leaks?.length ?? 0) > 0) && (
+              {(selectedReport.money_leaks?.length ?? 0) > 0 && (
                 <MoneyLeaks
                   leaks={selectedReport.money_leaks || []}
                   plan={userPlan}
