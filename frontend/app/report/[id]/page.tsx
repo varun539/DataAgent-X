@@ -13,7 +13,9 @@ import {
 
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
-).replace(/\/$/, "");\n\nimport { supabase } from "@/lib/supabase";
+).replace(/\/$/, "");
+
+import { supabase } from "@/lib/supabase";
 
 // ─────────────────────────────────────────────
 // STRICT TYPES
@@ -58,7 +60,7 @@ const CONF = {
 // ─────────────────────────────────────────────
 // COMPONENTS
 // ─────────────────────────────────────────────
-function KPI({ label, value, sub, subCls = "text-slate-500", delay = 0 }: { label: string, value: React.ReactNode, sub?: string, subCls?: string, delay?: number }) {
+function KPI({ label, value, sub, subCls = "text-slate-500", delay = 0 }: { label: string, value: ReactNode, sub?: string, subCls?: string, delay?: number }) {
   return (
     <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay, duration: 0.5 }} className="bg-white/[0.02] border border-white/[0.05] rounded-2xl p-5">
       <div className="text-[11px] text-slate-500 mb-2 tracking-widest uppercase font-semibold">{label}</div>
@@ -73,8 +75,9 @@ function KPI({ label, value, sub, subCls = "text-slate-500", delay = 0 }: { labe
 // ─────────────────────────────────────────────
 export default function SharedReport() {
   // 🔥 Strict typing for the URL parameter! No more 'any' errors.
-  const params = useParams<{ id: string }>(); 
-  
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
