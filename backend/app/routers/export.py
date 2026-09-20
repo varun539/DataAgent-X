@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import List, Optional
 
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse 
 from pydantic import BaseModel
 from reportlab.lib import colors
@@ -20,6 +20,8 @@ from reportlab.platypus import (
 )
 
 from app.core.supabase import get_supabase_admin
+from app.core.auth import get_current_user_id
+from app.routers.billing import check_usage_limit
 
 router = APIRouter()
 logger = logging.getLogger("dataagentx.export")
@@ -121,8 +123,15 @@ def _section(elements, styles, title: str):
 # ─────────────────────────────────────────────
 
 @router.get("/pdf/{report_id}")
-async def export_pdf_get(report_id: str):
-    return await _build_pdf(report_id, qa_pairs=[])
+async def export_pdf_get(
+    report_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    return await _build_pdf(
+        report_id,
+        qa_pairs=[],
+        user_id=current_user_id,
+    )
 
 
 # ─────────────────────────────────────────────
@@ -130,21 +139,71 @@ async def export_pdf_get(report_id: str):
 # ─────────────────────────────────────────────
 
 @router.post("/pdf/{report_id}")
-async def export_pdf_post(report_id: str, body: PDFRequest):
-    return await _build_pdf(report_id, qa_pairs=body.qa_pairs or [])
+async def export_pdf_post(
+    report_id: str,
+    body: PDFRequest,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    return await _build_pdf(
+        report_id,
+        qa_pairs=body.qa_pairs or [],
+        user_id=current_user_id,
+    )
 
 
 # ─────────────────────────────────────────────
 # CORE PDF BUILDER
 # ─────────────────────────────────────────────
 
-async def _build_pdf(report_id: str, qa_pairs: list):
+def _require_pdf_export_access(user_id: str) -> dict:
+    """
+    Verify that the authenticated user can access the product/export.
+
+    Trial expiry is a full product lock. Paid Starter/Pro users are allowed
+    to export historical reports even if their analysis quota is exhausted.
+    """
+    access = check_usage_limit(user_id)
+
+    if access.get("trial_expired") is True:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired",
+                "message": (
+                    "Your free trial has ended. "
+                    "Choose a paid plan to export reports."
+                ),
+            },
+        )
+
+    if access.get("plan") == "unknown":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "access_verification_failed",
+                "message": (
+                    "Unable to verify account access. Please try again."
+                ),
+            },
+        )
+
+    return access
+
+
+async def _build_pdf(
+    report_id: str,
+    qa_pairs: list,
+    user_id: str,
+):
     try:
+        _require_pdf_export_access(user_id)
+
         supabase = get_supabase_admin()
         response = (
             supabase.table("reports")
             .select("*")
             .eq("id", report_id)
+            .eq("user_id", user_id)
             .limit(1)
             .execute()
         )
@@ -153,6 +212,12 @@ async def _build_pdf(report_id: str, qa_pairs: list):
             raise HTTPException(status_code=404, detail="Report not found")
 
         report = rows[0]["report_data"]
+
+        if len(qa_pairs) > 25:
+            raise HTTPException(
+                status_code=400,
+                detail="Too many Q&A items. Maximum 25 per PDF.",
+            )
 
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(
