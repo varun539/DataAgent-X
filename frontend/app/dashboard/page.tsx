@@ -457,13 +457,32 @@ export default function Dashboard() {
   const openReportAbortRef = useRef<AbortController | null>(null);
   const accessLockedRef = useRef(false);
 
+  const getAuthHeaders = async (extra: Record<string, string> = {}) => {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+
+    if (error || !session?.access_token) {
+      throw new Error("Authentication session expired. Please log in again.");
+    }
+
+    return {
+      Accept: "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+      ...extra,
+    };
+  };
+
   const _fetchReports = async (uid: string, limit = 20, signal?: AbortSignal) => {
+    const headers = await getAuthHeaders();
+
     const res = await fetch(
       `${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`,
       {
         signal,
         cache: "no-store",
-        headers: { Accept: "application/json" },
+        headers,
       }
     );
 
@@ -489,10 +508,12 @@ export default function Dashboard() {
   };
 
   const _fetchReport = async (reportId: string, signal?: AbortSignal) => {
+    const headers = await getAuthHeaders();
+
     const res = await fetch(`${API_BASE}/analyze/report/${reportId}`, {
       signal,
       cache: "no-store",
-      headers: { Accept: "application/json" },
+      headers,
     });
 
     if (!res.ok) {
@@ -511,7 +532,11 @@ export default function Dashboard() {
   };
 
   const _pollSyncStatus = async (jobIdValue: string) => {
-    const res = await fetch(`${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`);
+    const headers = await getAuthHeaders();
+    const res = await fetch(
+      `${API_BASE}/shopify/sync-status?job_id=${encodeURIComponent(jobIdValue)}`,
+      { headers }
+    );
     if (!res.ok) throw new Error("Poll failed");
     return res.json();
   };
@@ -565,6 +590,27 @@ export default function Dashboard() {
       } catch (err: any) {
         lastError = err;
 
+        if (
+          err?.status === 401 &&
+          requestId === reportsRequestIdRef.current
+        ) {
+          accessLockedRef.current = true;
+          setReports([]);
+          setReportsLoading(false);
+          setReportsError(
+            "Your login session has expired. Please log in again."
+          );
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReportOpenError("");
+          setNewAnalysisMode(false);
+          setFile(null);
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+          return;
+        }
+
         if (requestId !== reportsRequestIdRef.current) return;
 
         console.warn(
@@ -593,14 +639,24 @@ export default function Dashboard() {
   };
 
   const _fetchUsage = async (uid: string, signal?: AbortSignal) => {
+    const headers = await getAuthHeaders();
+
     const res = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
       signal,
       cache: "no-store",
-      headers: { Accept: "application/json" },
+      headers,
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to load usage (${res.status})`);
+      const errorData = await res.json().catch(() => ({}));
+      const detail =
+        typeof errorData?.detail === "string"
+          ? errorData.detail
+          : errorData?.detail?.message || `Failed to load usage (${res.status})`;
+
+      const error = new Error(detail) as Error & { status?: number };
+      error.status = res.status;
+      throw error;
     }
 
     return res.json();
@@ -713,8 +769,37 @@ export default function Dashboard() {
             router.replace("/dashboard", { scroll: false });
             return;
           }
-        } catch (err) {
+        } catch (err: any) {
           console.warn(`Usage load attempt ${attempt + 1} failed:`, err);
+
+          const authFailed =
+            /Authentication session expired/i.test(
+              err instanceof Error ? err.message : ""
+            ) ||
+            err?.status === 401;
+
+          if (authFailed) {
+            accessLockedRef.current = true;
+            reportsRequestIdRef.current += 1;
+            openReportRequestIdRef.current += 1;
+            reportsAbortRef.current?.abort();
+            openReportAbortRef.current?.abort();
+            setSelectedReport(null);
+            setComparisonReport(null);
+            setReports([]);
+            setReportsLoading(false);
+            setReportsError("");
+            setReportOpenError("");
+            setNewAnalysisMode(false);
+            setFile(null);
+            setTrialExpired(false);
+            setUsageError(
+              "Your login session has expired. Please log in again."
+            );
+            setUsageLoaded(false);
+            setBillingActivating(false);
+            return;
+          }
 
           if (!activationRequired) {
             const message =
@@ -800,14 +885,17 @@ export default function Dashboard() {
       12000
     );
 
-    const storesPromise = fetch(
-      `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
-      {
-        signal: storeController.signal,
-        cache: "no-store",
-        headers: { Accept: "application/json" },
-      }
-    )
+    const storesPromise = getAuthHeaders()
+      .then((headers) =>
+        fetch(
+          `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
+          {
+            signal: storeController.signal,
+            cache: "no-store",
+            headers,
+          }
+        )
+      )
       .then(async (res) => {
         if (!res.ok) throw new Error(`Failed to load stores (${res.status})`);
         return res.json();
@@ -904,6 +992,20 @@ export default function Dashboard() {
           err instanceof Error ? err.message : "Unable to open this report";
         const status = err?.status;
 
+        if (status === 401 || /Authentication session expired/i.test(message)) {
+          accessLockedRef.current = true;
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setReportOpenError("Your login session has expired. Please log in again.");
+          setNewAnalysisMode(false);
+          setFile(null);
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+          return;
+        }
+
         if (
           /free trial has ended/i.test(message) ||
           /choose a paid plan/i.test(message) ||
@@ -997,10 +1099,12 @@ export default function Dashboard() {
       let res: Response;
 
       try {
+        const headers = await getAuthHeaders();
         res = await fetch(`${API_BASE}/analyze/`, {
           method: "POST",
           body: fd,
           signal: controller.signal,
+          headers,
         });
         window.clearTimeout(timeout);
       } catch (err: any) {
@@ -1028,6 +1132,20 @@ export default function Dashboard() {
           typeof errData?.detail === "string"
             ? errData.detail
             : errData?.detail?.message || "Upload failed";
+
+        if (res.status === 401) {
+          accessLockedRef.current = true;
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setReportOpenError("Your login session has expired. Please log in again.");
+          setNewAnalysisMode(false);
+          setFile(null);
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+          return;
+        }
 
         if (
           res.status === 403 &&
@@ -1111,7 +1229,11 @@ export default function Dashboard() {
     if (!shop) { alert("Enter a valid .myshopify.com domain"); return; }
     setSyncing(true); setSyncMessage("Starting sync...");
     try {
-      const res = await fetch(`${API_BASE}/shopify/sync?shop=${encodeURIComponent(shop)}`, { method: "POST" });
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `${API_BASE}/shopify/sync?shop=${encodeURIComponent(shop)}`,
+        { method: "POST", headers }
+      );
       if (!res.ok) throw new Error("Sync failed");
       const data = await res.json();
       const syncJobId = data.job_id || data.jobId;
@@ -1126,8 +1248,13 @@ export default function Dashboard() {
         else await new Promise(r => setTimeout(r, 3000));
       }
       setSyncMessage("Sync complete ✓");
-    } catch (err) {
-      console.error(err); setSyncMessage("Sync failed");
+    } catch (err: any) {
+      console.error(err);
+      setSyncMessage(
+        err?.status === 401 || /Authentication session expired/i.test(err?.message || "")
+          ? "Your login session has expired. Please log in again."
+          : "Sync failed"
+      );
     } finally {
       setSyncing(false);
       setTimeout(() => setSyncMessage(""), 2500);
@@ -1137,9 +1264,13 @@ export default function Dashboard() {
   const disconnectStore = async (shop: string) => {
     if (!confirm(`Disconnect ${shop}?`)) return;
     try {
+      const headers = await getAuthHeaders({
+        "Content-Type": "application/json",
+      });
+
       const res = await fetch(`${API_BASE}/shopify/disconnect`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ shop, user_id: user?.id }),
       });
       if (!res.ok) throw new Error("Disconnect failed");
@@ -1310,6 +1441,8 @@ export default function Dashboard() {
         openReport={openReport}
         hasConnectedStore={hasConnectedStore}
         handleLogout={handleLogout}
+        reportsLocked={trialExpired || (usageLoaded && userPlan === "free")}
+        onUpgradeClick={() => setShowUpgrade(true)}
       />
       
       {/* ── MAIN ── */}
