@@ -111,7 +111,7 @@ export default function SharedReport() {
         // Access-first: never request report data before account access
         // has been verified.
         const usageResponse = await fetch(
-          `${API_URL}/billing/usage`,
+          `${API_URL}/analyze/usage/${encodeURIComponent(session.user.id)}`,
           {
             method: "GET",
             headers,
@@ -129,6 +129,27 @@ export default function SharedReport() {
               router.replace(
                 `/login?next=${encodeURIComponent(`/report/${params.id}`)}`
               );
+            }
+            return;
+          }
+
+          if (
+            usageResponse.status === 403 ||
+            /trial.*ended/i.test(
+              typeof detail?.detail === "string"
+                ? detail.detail
+                : detail?.detail?.message || ""
+            ) ||
+            /product_locked/i.test(
+              typeof detail?.detail === "string"
+                ? detail.detail
+                : detail?.detail?.message || ""
+            )
+          ) {
+            if (!cancelled) {
+              setResult(null);
+              setError("");
+              setLoading(false);
             }
             return;
           }
@@ -191,7 +212,9 @@ export default function SharedReport() {
           if (
             reportResponse.status === 403 ||
             /trial.*ended/i.test(message) ||
-            /choose a paid plan/i.test(message)
+            /product_locked/i.test(message) ||
+            /choose a paid plan/i.test(message) ||
+            /access.*locked/i.test(message)
           ) {
             if (!cancelled) {
               setResult(null);
@@ -328,6 +351,13 @@ export default function SharedReport() {
                 );
 
                 if (!response.ok) {
+                  if (response.status === 401) {
+                    router.replace(
+                      `/login?next=${encodeURIComponent(`/report/${params.id}`)}`
+                    );
+                    return;
+                  }
+
                   if (response.status === 403) {
                     setResult(null);
                     setError("");
@@ -359,7 +389,9 @@ export default function SharedReport() {
                 anchor.click();
                 anchor.remove();
 
-                window.URL.revokeObjectURL(objectUrl);
+                window.setTimeout(() => {
+                  window.URL.revokeObjectURL(objectUrl);
+                }, 1000);
               } catch (error) {
                 setError(
                   error instanceof Error
