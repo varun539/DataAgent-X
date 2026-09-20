@@ -256,20 +256,30 @@ async def _run_trial_monitor():
         dashboard_url = "https://www.dataagentx.app/dashboard"
         now          = datetime.now(timezone.utc)
 
-        # Get all free plan users (trial or expired)
-        result = supabase.table("usage").select(
-            "user_id, plan, trial_start, created_at"
-        ).eq("plan", "free").execute()
+        # Trial accounts are stored as plan="trial" until they expire.
+        # Legacy/free rows are included so an active trial that was created
+        # through an older path is still monitored, but an already-downgraded
+        # free row will never receive the expiry email repeatedly.
+        result = (
+            supabase.table("usage")
+            .select("user_id, plan, trial_start, created_at")
+            .in_("plan", ["trial", "free"])
+            .execute()
+        )
 
         users = result.data or []
-        logger.info("Checking %d free users for trial status", len(users))
+        logger.info(
+            "Checking %d trial/free users for trial status",
+            len(users),
+        )
 
         warned   = 0
         expired  = 0
         skipped  = 0
 
         for user in users:
-            user_id     = user.get("user_id")
+            user_id = user.get("user_id")
+            plan = str(user.get("plan") or "free").lower()
             trial_start = user.get("trial_start") or user.get("created_at")
 
             if not user_id or not trial_start:
@@ -289,8 +299,15 @@ async def _run_trial_monitor():
                     trial_start_dt = trial_start_dt.replace(tzinfo=timezone.utc)
 
                 days_since_signup = (now - trial_start_dt).days
-                trial_end         = trial_start_dt + timedelta(days=TRIAL_DAYS)
-                days_left         = max(0, (trial_end - now).days)
+                trial_end = trial_start_dt + timedelta(days=TRIAL_DAYS)
+                days_left = max(0, (trial_end - now).days)
+
+                # A row already downgraded to free has no pending expiry
+                # action. The API enforces expiry from time, so the scheduler
+                # is only responsible for notification/maintenance.
+                if plan == "free" and days_since_signup >= TRIAL_DAYS:
+                    skipped += 1
+                    continue
 
                 # Get user email
                 user_resp = supabase.auth.admin.get_user_by_id(user_id)
@@ -323,16 +340,36 @@ async def _run_trial_monitor():
                     logger.info("✅ Trial warning sent (1 day) → %s", email)
                     warned += 1
 
-                # Day 7+ → trial expired → downgrade to free
+                # Day 7+ → trial expired → downgrade trial row to free.
+                # Access is enforced immediately by check_usage_limit(); the
+                # scheduler must NOT be required for security and must NOT
+                # wipe analyses_used history.
                 elif days_since_signup >= TRIAL_DAYS:
-                    # Downgrade to free
-                    supabase.table("usage").update({
-                        "plan":           "free",
-                        "analyses_limit": 3,
-                        "analyses_used":  0,
-                    }).eq("user_id", user_id).execute()
+                    if plan == "trial":
+                        supabase.table("usage").update({
+                            "plan": "free",
+                            "analyses_limit": 3,
+                        }).eq("user_id", user_id).execute()
 
-                    # Send expired email
+                        # Send expired email once when the row transitions
+                        # from trial -> free. Since subsequent runs see
+                        # plan="free" and skip above, this does not repeat.
+                        html = _build_trial_expired_email(dashboard_url)
+                        send_email(
+                            to_email=email,
+                            subject=(
+                                "Your DataAgent X free trial has ended — see plans"
+                            ),
+                            html_content=html,
+                        )
+
+                        logger.info(
+                            "✅ Trial expired + email sent → %s",
+                            email,
+                        )
+                        expired += 1
+                    else:
+                        skipped += 1
                     html = _build_trial_expired_email(dashboard_url)
                     send_email(
                         to_email=email,
@@ -395,12 +432,19 @@ async def _run_weekly_sync():
                 continue
 
             try:
-                usage = supabase.table("usage").select("plan").eq(
-                    "user_id", user_id
-                ).limit(1).execute()
-                plan = (usage.data or [{}])[0].get("plan", "free")
+                usage = (
+                    supabase.table("usage")
+                    .select("plan")
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+                plan = str(
+                    (usage.data or [{}])[0].get("plan") or "free"
+                ).lower()
             except Exception:
-                plan = "free"
+                # Fail closed for automated sync.
+                plan = "unknown"
 
             if plan != "pro":
                 skipped += 1
