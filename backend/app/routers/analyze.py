@@ -131,6 +131,40 @@ def _get_customer_identifier(customer: dict) -> str:
     ).lower()
 
 
+def _require_report_access(user_id: str) -> dict:
+    """
+    Authoritative server-side access gate for existing reports.
+
+    Report viewing is independent of the paid plan's analysis quota:
+    Starter/Pro users can still view their historical reports even when
+    their analysis limit has been reached.
+
+    Expired free-trial users are fully locked out. If billing/access
+    verification fails closed (for example, plan="unknown"), report
+    access is also denied rather than falling back to the database.
+    """
+    access = check_usage_limit(user_id)
+
+    if (
+        access.get("trial_expired") is True
+        or access.get("plan") == "unknown"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired",
+                "message": (
+                    "Your free trial has ended. "
+                    "Choose a paid plan to view reports."
+                    if access.get("trial_expired") is True
+                    else "Unable to verify account access. Please try again."
+                ),
+            },
+        )
+
+    return access
+
+
 # ─────────────────────────────────────────────
 # REPORT COMPARISON
 # ─────────────────────────────────────────────
@@ -430,16 +464,10 @@ async def list_reports(
     limit: int = 20,
     current_user_id: str = Depends(get_current_user_id),
 ):
-    # Expired free-trial users cannot retrieve report history directly.
-    access = check_usage_limit(current_user_id)
-    if access.get("trial_expired") and access.get("plan") == "free":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "trial_expired",
-                "message": "Your free trial has ended. Choose a paid plan to view reports.",
-            },
-        )
+    # Server-side report access gate.
+    # This is independent of the frontend state, so an expired user
+    # cannot retrieve report history even by calling the API directly.
+    _require_report_access(current_user_id)
 
     try:
         supabase = get_supabase_admin()
@@ -495,16 +523,10 @@ async def get_report(
     report_id: str,
     current_user_id: str = Depends(get_current_user_id),
 ):
-    # Expired free-trial users cannot open existing reports directly by ID.
-    access = check_usage_limit(current_user_id)
-    if access.get("trial_expired") and access.get("plan") == "free":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "trial_expired",
-                "message": "Your free trial has ended. Choose a paid plan to view reports.",
-            },
-        )
+    # Server-side report access gate.
+    # This runs before the database lookup, preventing direct report-ID
+    # access for expired free-trial users.
+    _require_report_access(current_user_id)
 
     try:
         supabase = get_supabase_admin()
