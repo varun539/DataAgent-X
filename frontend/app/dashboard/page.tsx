@@ -611,6 +611,43 @@ export default function Dashboard() {
           return;
         }
 
+        if (
+          err?.status === 403 &&
+          requestId === reportsRequestIdRef.current &&
+          /trial.*ended|trial_expired|product_locked|choose a paid plan/i.test(
+            err instanceof Error ? err.message : ""
+          )
+        ) {
+          // The server is the final authority. If report history itself
+          // says the trial has ended, immediately switch to the same
+          // full locked wall used by the usage check.
+          accessLockedRef.current = true;
+          reportsRequestIdRef.current += 1;
+          openReportRequestIdRef.current += 1;
+          reportsAbortRef.current?.abort();
+          openReportAbortRef.current?.abort();
+
+          setTrialExpired(true);
+          setUserPlan("free");
+          setSelectedReport(null);
+          setComparisonReport(null);
+          setReports([]);
+          setReportsLoading(false);
+          setReportsError("");
+          setReportOpenError("");
+          setNewAnalysisMode(false);
+          setFile(null);
+          setAnalyzing(false);
+          setSyncing(false);
+          setSyncMessage("");
+          setShowUpgrade(true);
+
+          if (fileInputRef.current) {
+            fileInputRef.current.value = "";
+          }
+          return;
+        }
+
         if (requestId !== reportsRequestIdRef.current) return;
 
         console.warn(
@@ -663,16 +700,23 @@ export default function Dashboard() {
   };
 
   const applyUsage = (u: any) => {
-    const effectivePlan = u?.trial ? "pro" : (u?.plan || "free");
-    const expiredFree =
-      effectivePlan === "free" &&
-      (u?.trial_expired === true || u?.can_analyze === false);
+    // Product access and analysis quota are separate concepts.
+    // `can_analyze` must NEVER be used as the global product lock because
+    // a paid Starter/Pro user can exhaust analysis quota while retaining
+    // access to existing reports and other entitled product features.
+    const productLocked =
+      u?.product_locked === true ||
+      u?.trial_expired === true;
+
+    const effectivePlan = productLocked
+      ? "free"
+      : (u?.trial ? "pro" : (u?.plan || "free"));
 
     setUsageLoaded(true);
     setUsageError("");
     setUserPlan(effectivePlan);
     setPlanFeatures(u?.plan_features || {});
-    setTrialExpired(expiredFree);
+    setTrialExpired(productLocked);
 
     if (u?.trial && u?.trial_days_left) {
       setTrialDaysLeft(u.trial_days_left);
@@ -680,8 +724,9 @@ export default function Dashboard() {
       setTrialDaysLeft(null);
     }
 
-    if (expiredFree) {
-      // Expiry is authoritative. Invalidate every in-flight report request.
+    if (productLocked) {
+      // Product expiry is authoritative. Invalidate every in-flight
+      // request and clear every piece of protected product state.
       accessLockedRef.current = true;
       reportsRequestIdRef.current += 1;
       openReportRequestIdRef.current += 1;
