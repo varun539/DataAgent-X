@@ -31,11 +31,13 @@ from typing import Any, Optional
 
 import pandas as pd
 import requests
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from supabase import create_client
 
 from app.services.analyzer import analyze_dataframe
+from app.core.auth import get_current_user_id
+from app.routers.billing import check_usage_limit
 from app.services.shopify import (
     fetch_shopify_customers,
     fetch_shopify_orders,
@@ -110,14 +112,85 @@ def _verify_shopify_hmac(query_params: dict[str, Any], secret: str) -> bool:
 
 
 def _encode_state(payload: dict[str, Any]) -> str:
-    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
+    """Create a signed, short-lived OAuth state value."""
+    if not SHOPIFY_API_SECRET:
+        raise RuntimeError("SHOPIFY_API_SECRET not configured")
+
+    data = dict(payload)
+    data["ts"] = int(datetime.now(timezone.utc).timestamp())
+
+    raw = json.dumps(data, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
+    signature = hmac.new(
+        SHOPIFY_API_SECRET.encode("utf-8"),
+        encoded.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{encoded}.{signature}"
 
 
 def _decode_state(state: str) -> dict[str, Any]:
-    padding = "=" * (-len(state) % 4)
-    raw = base64.urlsafe_b64decode((state + padding).encode("utf-8"))
-    return json.loads(raw.decode("utf-8"))
+    """Verify and decode a short-lived signed OAuth state value."""
+    if not SHOPIFY_API_SECRET:
+        raise RuntimeError("SHOPIFY_API_SECRET not configured")
+
+    encoded, separator, signature = state.partition(".")
+    if not separator or not encoded or not signature:
+        raise ValueError("Invalid Shopify OAuth state")
+
+    expected = hmac.new(
+        SHOPIFY_API_SECRET.encode("utf-8"),
+        encoded.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected, signature):
+        raise ValueError("Invalid Shopify OAuth state signature")
+
+    padding = "=" * (-len(encoded) % 4)
+    raw = base64.urlsafe_b64decode((encoded + padding).encode("utf-8"))
+    data = json.loads(raw.decode("utf-8"))
+
+    state_ts = int(data.get("ts", 0))
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    if state_ts <= 0 or state_ts > now_ts + 60 or now_ts - state_ts > 600:
+        raise ValueError("Expired Shopify OAuth state")
+
+    return data
+
+
+def _require_product_access(user_id: str) -> dict[str, Any]:
+    """Block expired unpaid users while preserving paid-plan quota rules."""
+    access = check_usage_limit(user_id)
+
+    if access.get("trial_expired") is True or access.get("plan") == "unknown":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "trial_expired" if access.get("trial_expired") else "access_unavailable",
+                "message": (
+                    "Your free trial has ended. Choose a paid plan to continue."
+                    if access.get("trial_expired")
+                    else "Unable to verify account access. Please try again."
+                ),
+            },
+        )
+
+    return access
+
+
+def _require_pro_shopify_access(user_id: str) -> dict[str, Any]:
+    """Shopify sync requires an active Pro plan."""
+    access = _require_product_access(user_id)
+    if access.get("plan") != "pro":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "plan_required",
+                "message": "Shopify sync requires the Pro plan.",
+            },
+        )
+    return access
 
 
 
@@ -236,18 +309,33 @@ def _build_order_dataframe(orders: list[dict[str, Any]]) -> pd.DataFrame:
 # ─────────────────────────────────────────────
 @router.get("/auth")
 def shopify_auth(
-    shop:    str = Query(..., description="e.g. my-store.myshopify.com"),
+    shop: str = Query(..., description="e.g. my-store.myshopify.com"),
     user_id: Optional[str] = Query(None),
+    current_user_id: str = Depends(get_current_user_id),
 ):
+    # Never trust a browser-supplied user_id for authorization.
+    # Keep the query parameter for backwards compatibility, but require it
+    # to match the authenticated user when supplied.
+    if user_id and user_id != current_user_id:
+        raise HTTPException(403, "Access denied")
+
+    _require_product_access(current_user_id)
+
     shop = _normalize_shop(shop)
     if not shop.endswith(".myshopify.com"):
         raise HTTPException(400, "Invalid Shopify domain")
     if not SHOPIFY_API_KEY:
         raise HTTPException(500, "SHOPIFY_API_KEY not configured")
+    if not SHOPIFY_API_SECRET:
+        raise HTTPException(500, "SHOPIFY_API_SECRET not configured")
 
-    state   = _encode_state({"user_id": user_id or "anon", "nonce": os.urandom(16).hex(), "shop": shop})
-    auth_url= _build_auth_url(shop, state)
-    logger.info("OAuth start: %s (user=%s)", shop, user_id or "anon")
+    state = _encode_state({
+        "user_id": current_user_id,
+        "nonce": os.urandom(16).hex(),
+        "shop": shop,
+    })
+    auth_url = _build_auth_url(shop, state)
+    logger.info("OAuth start: %s (user=%s)", shop, current_user_id)
     return RedirectResponse(url=auth_url, status_code=302)
 
 
@@ -275,13 +363,29 @@ async def shopify_callback(
             status_code=302,
         )
 
-    # ── Decode state ──
+    # ── Decode + verify signed state ──
     try:
         state_data = _decode_state(state)
-        user_id    = str(state_data.get("user_id", "anon"))
-    except Exception:
-        user_id = "anon"
-        logger.warning("Could not decode OAuth state for %s", shop)
+        user_id = str(state_data.get("user_id", "")).strip()
+        state_shop = _normalize_shop(str(state_data.get("shop", "")))
+        if not user_id or not state_shop or state_shop != shop:
+            raise ValueError("OAuth state user/shop mismatch")
+
+        # Expired trials must not be able to finish an OAuth flow that was
+        # started earlier. Check access again at callback time.
+        _require_product_access(user_id)
+    except HTTPException as exc:
+        logger.warning("Shopify OAuth blocked for %s: %s", shop, exc.detail)
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/dashboard?error=trial_expired",
+            status_code=302,
+        )
+    except Exception as exc:
+        logger.warning("Invalid Shopify OAuth state for %s: %s", shop, exc)
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/dashboard?error=invalid_state",
+            status_code=302,
+        )
 
     # ── Token exchange ──
     try:
@@ -336,15 +440,23 @@ async def shopify_callback(
 @router.post("/sync")
 async def trigger_sync(
     background_tasks: BackgroundTasks,
-    shop:      str = Query(...),
+    shop: str = Query(...),
     sync_type: str = Query("full", pattern="^(full|incremental)$"),
+    current_user_id: str = Depends(get_current_user_id),
 ):
-    shop     = _normalize_shop(shop)
+    _require_pro_shopify_access(current_user_id)
+
+    shop = _normalize_shop(shop)
     supabase = _get_supabase_admin()
 
-    conn = supabase.table("shopify_connections").select(
-        "access_token, user_id, sync_enabled"
-    ).eq("shop", shop).limit(1).execute()
+    conn = (
+        supabase.table("shopify_connections")
+        .select("access_token, user_id, sync_enabled")
+        .eq("shop", shop)
+        .eq("user_id", current_user_id)
+        .limit(1)
+        .execute()
+    )
 
     rows = conn.data or []
     if not rows:
@@ -355,17 +467,31 @@ async def trigger_sync(
         raise HTTPException(403, "Sync is disabled for this store.")
 
     access_token = connection["access_token"]
-    user_id      = connection.get("user_id", "unknown")
-    job_id       = _create_sync_job(shop=shop, user_id=user_id, sync_type=sync_type)
+    job_id = _create_sync_job(
+        shop=shop,
+        user_id=current_user_id,
+        sync_type=sync_type,
+    )
 
-    background_tasks.add_task(_run_sync_pipeline, job_id, shop, access_token, user_id)
-    logger.info("Manual sync queued: %s job=%s", shop, job_id)
+    background_tasks.add_task(
+        _run_sync_pipeline,
+        job_id,
+        shop,
+        access_token,
+        current_user_id,
+    )
+    logger.info(
+        "Manual sync queued: %s job=%s user=%s",
+        shop,
+        job_id,
+        current_user_id,
+    )
 
     return {
         "success": True,
-        "job_id":  job_id,
-        "shop":    shop,
-        "status":  "pending",
+        "job_id": job_id,
+        "shop": shop,
+        "status": "pending",
         "message": "Sync started. Poll /shopify/sync-status?job_id=" + job_id,
     }
 
@@ -374,22 +500,35 @@ async def trigger_sync(
 # SYNC STATUS
 # ─────────────────────────────────────────────
 @router.get("/sync-status")
-async def sync_status(job_id: str = Query(...)):
+async def sync_status(
+    job_id: str = Query(...),
+    current_user_id: str = Depends(get_current_user_id),
+):
+    _require_product_access(current_user_id)
+
     try:
         supabase = _get_supabase_admin()
-        result   = supabase.table("sync_jobs").select("*").eq("id", job_id).limit(1).execute()
-        rows     = result.data or []
+        result = (
+            supabase.table("sync_jobs")
+            .select("*")
+            .eq("id", job_id)
+            .eq("user_id", current_user_id)
+            .limit(1)
+            .execute()
+        )
+        rows = result.data or []
         if not rows:
             raise HTTPException(404, "Job not found")
+
         row = rows[0]
         return {
-            "job_id":      row.get("id"),
-            "status":      row.get("status"),
-            "shop":        row.get("shop"),
-            "report_id":   row.get("report_id"),
+            "job_id": row.get("id"),
+            "status": row.get("status"),
+            "shop": row.get("shop"),
+            "report_id": row.get("report_id"),
             "error_message": row.get("error_message"),
-            "started_at":  row.get("started_at"),
-            "completed_at":row.get("completed_at"),
+            "started_at": row.get("started_at"),
+            "completed_at": row.get("completed_at"),
         }
     except HTTPException:
         raise
@@ -416,6 +555,11 @@ def _run_sync_pipeline(
             logger.error("[%s] Could not update job status: %s", job_id, exc)
 
     try:
+        # Re-check product access because this job can run asynchronously
+        # after the user starts it. An expired unpaid account must not finish
+        # a background sync and create fresh report data.
+        _require_product_access(user_id)
+
         _safe_update("running")
         logger.info("[%s] Sync pipeline started for %s", job_id, shop)
 
@@ -477,6 +621,9 @@ def _run_sync_pipeline(
         result.setdefault("_meta", {})
         result["_meta"]["shopify_snapshot"] = snapshot
 
+        # Re-check immediately before persisting protected report data.
+        _require_product_access(user_id)
+
         # Save report
         supabase = _get_supabase_admin()
         supabase.table("reports").insert({
@@ -508,15 +655,26 @@ def _run_sync_pipeline(
 # STORE LISTING
 # ─────────────────────────────────────────────
 @router.get("/stores")
-async def list_stores(user_id: str = Query(...)):
+async def list_stores(
+    user_id: Optional[str] = Query(None),
+    current_user_id: str = Depends(get_current_user_id),
+):
+    if user_id and user_id != current_user_id:
+        raise HTTPException(403, "Access denied")
+
+    _require_product_access(current_user_id)
+
     try:
         supabase = _get_supabase_admin()
-        result   = supabase.table("shopify_connections").select(
-            "shop, sync_enabled, last_sync_at, updated_at"
-        ).eq("user_id", user_id).execute()
+        result = (
+            supabase.table("shopify_connections")
+            .select("shop, sync_enabled, last_sync_at, updated_at")
+            .eq("user_id", current_user_id)
+            .execute()
+        )
         return {"stores": result.data or []}
     except Exception as exc:
-        logger.exception("Failed to list stores for user %s", user_id)
+        logger.exception("Failed to list stores for user %s", current_user_id)
         raise HTTPException(500, f"Failed to list stores: {exc}")
 
 
@@ -524,22 +682,39 @@ async def list_stores(user_id: str = Query(...)):
 # DISCONNECT
 # ─────────────────────────────────────────────
 @router.post("/disconnect")
-async def disconnect_store(payload: dict[str, Any]):
+async def disconnect_store(
+    payload: dict[str, Any],
+    current_user_id: str = Depends(get_current_user_id),
+):
     """
     Disconnect Shopify store and remove saved token.
     Idempotent — returns success even if not found (already disconnected).
     """
-    shop    = _normalize_shop(payload.get("shop", ""))
-    user_id = str(payload.get("user_id", ""))
+    _require_product_access(current_user_id)
 
-    if not shop:    raise HTTPException(400, "Missing shop")
-    if not user_id: raise HTTPException(400, "Missing user_id")
+    shop = _normalize_shop(payload.get("shop", ""))
+    supplied_user_id = str(payload.get("user_id", "")).strip()
+
+    if not shop:
+        raise HTTPException(400, "Missing shop")
+    if supplied_user_id and supplied_user_id != current_user_id:
+        raise HTTPException(403, "Access denied")
 
     try:
         supabase = _get_supabase_admin()
-        supabase.table("shopify_connections").delete().eq("shop", shop).eq("user_id", user_id).execute()
-        logger.info("Disconnected: %s (user=%s)", shop, user_id)
-        return {"success": True, "shop": shop, "message": "Store disconnected"}
+        (
+            supabase.table("shopify_connections")
+            .delete()
+            .eq("shop", shop)
+            .eq("user_id", current_user_id)
+            .execute()
+        )
+        logger.info("Disconnected: %s (user=%s)", shop, current_user_id)
+        return {
+            "success": True,
+            "shop": shop,
+            "message": "Store disconnected",
+        }
     except Exception as exc:
         logger.exception("Failed to disconnect %s", shop)
         raise HTTPException(500, f"Disconnect failed: {exc}")
@@ -549,34 +724,44 @@ async def disconnect_store(payload: dict[str, Any]):
 # MANUAL IMPORT (DEV/TESTING)
 # ─────────────────────────────────────────────
 @router.get("/import")
-async def manual_import(shop: str = Query(...)):
+async def manual_import(
+    shop: str = Query(...),
+    current_user_id: str = Depends(get_current_user_id),
+):
+    _require_product_access(current_user_id)
+
     shop = _normalize_shop(shop)
     if not shop.endswith(".myshopify.com"):
         raise HTTPException(400, "Invalid Shopify domain")
 
     try:
         supabase = _get_supabase_admin()
-        conn     = supabase.table("shopify_connections").select(
-            "access_token"
-        ).eq("shop", shop).limit(1).execute()
-        rows     = conn.data or []
+        conn = (
+            supabase.table("shopify_connections")
+            .select("access_token")
+            .eq("shop", shop)
+            .eq("user_id", current_user_id)
+            .limit(1)
+            .execute()
+        )
+        rows = conn.data or []
         if not rows:
             raise HTTPException(404, "No connection found. Run /shopify/auth first.")
 
-        token     = rows[0]["access_token"]
-        orders    = fetch_shopify_orders(shop, token)
+        token = rows[0]["access_token"]
+        orders = fetch_shopify_orders(shop, token)
         customers = fetch_shopify_customers(shop, token)
-        products  = fetch_shopify_products(shop, token)
+        products = fetch_shopify_products(shop, token)
 
         return {
-            "shop":              shop,
-            "orders_found":      len(orders),
-            "customers_found":   len(customers),
-            "products_found":    len(products),
-            "sample_orders":     orders[:3],
-            "sample_customers":  customers[:3],
-            "sample_products":   products[:3],
-            "note":              "Use POST /shopify/sync for production",
+            "shop": shop,
+            "orders_found": len(orders),
+            "customers_found": len(customers),
+            "products_found": len(products),
+            "sample_orders": orders[:3],
+            "sample_customers": customers[:3],
+            "sample_products": products[:3],
+            "note": "Use POST /shopify/sync for production",
         }
     except HTTPException:
         raise
