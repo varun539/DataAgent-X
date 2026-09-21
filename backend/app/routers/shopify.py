@@ -373,7 +373,7 @@ async def shopify_callback(
 
         # Expired trials must not be able to finish an OAuth flow that was
         # started earlier. Check access again at callback time.
-        _require_product_access(user_id)
+        _require_pro_shopify_access(user_id)
     except HTTPException as exc:
         logger.warning("Shopify OAuth blocked for %s: %s", shop, exc.detail)
         return RedirectResponse(
@@ -558,7 +558,7 @@ def _run_sync_pipeline(
         # Re-check product access because this job can run asynchronously
         # after the user starts it. An expired unpaid account must not finish
         # a background sync and create fresh report data.
-        _require_product_access(user_id)
+        _require_pro_shopify_access(user_id)
 
         _safe_update("running")
         logger.info("[%s] Sync pipeline started for %s", job_id, shop)
