@@ -6,6 +6,32 @@ const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
 ).replace(/\/$/, "");
 
+const AUTH_EXCHANGE_TIMEOUT_MS = 8000;
+const REFERRAL_TIMEOUT_MS = 4000;
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timeoutId = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timeoutId);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timeoutId);
+        reject(error);
+      }
+    );
+  });
+}
+
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const origin = requestUrl.origin;
@@ -21,8 +47,6 @@ export async function GET(request: Request) {
     );
   }
 
-  const response = NextResponse.redirect(`${origin}/dashboard`);
-
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -34,6 +58,7 @@ export async function GET(request: Request) {
     );
   }
 
+  const response = NextResponse.redirect(`${origin}/dashboard`);
   const cookieStore = await cookies();
 
   const supabase = createServerClient(
@@ -75,7 +100,11 @@ export async function GET(request: Request) {
 
   try {
     const { data, error } =
-      await supabase.auth.exchangeCodeForSession(code);
+      await withTimeout(
+        supabase.auth.exchangeCodeForSession(code),
+        AUTH_EXCHANGE_TIMEOUT_MS,
+        "Supabase auth code exchange timed out"
+      );
 
     if (error || !data.session) {
       console.error("Auth code exchange failed:", error);
@@ -94,23 +123,32 @@ export async function GET(request: Request) {
     if (referralCode) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(
+          () => controller.abort(),
+          REFERRAL_TIMEOUT_MS
+        );
 
-        const referralResponse = await fetch(
-          `${API_URL}/referrals/attribute`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${data.session.access_token}`,
-            },
-            body: JSON.stringify({
-              referral_code: referralCode,
-            }),
-            signal: controller.signal,
-            cache: "no-store",
-          }
-        ).finally(() => clearTimeout(timeoutId));
+        let referralResponse: Response;
+
+        try {
+          referralResponse = await fetch(
+            `${API_URL}/referrals/attribute`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${data.session.access_token}`,
+              },
+              body: JSON.stringify({
+                referral_code: referralCode,
+              }),
+              signal: controller.signal,
+              cache: "no-store",
+            }
+          );
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
         if (!referralResponse.ok) {
           const errorText = await referralResponse.text();
