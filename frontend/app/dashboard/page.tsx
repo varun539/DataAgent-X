@@ -485,7 +485,7 @@ export default function Dashboard() {
     const headers = await getAuthHeaders();
 
     const res = await fetch(
-      `${API_BASE}/analyze/reports?user_id=${encodeURIComponent(uid)}&limit=${limit}`,
+      `${API_BASE}/analyze/reports?limit=${limit}`,
       {
         signal,
         cache: "no-store",
@@ -995,7 +995,7 @@ export default function Dashboard() {
     try {
       const headers = await getAuthHeaders();
       const res = await fetch(
-        `${API_BASE}/shopify/stores?user_id=${encodeURIComponent(uid)}`,
+        `${API_BASE}/shopify/stores`,
         {
           signal: storeController.signal,
           cache: "no-store",
@@ -1189,7 +1189,6 @@ export default function Dashboard() {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      fd.append("user_id", userId);
 
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 120000);
@@ -1369,7 +1368,7 @@ export default function Dashboard() {
       const res = await fetch(`${API_BASE}/shopify/disconnect`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ shop, user_id: user?.id }),
+        body: JSON.stringify({ shop }),
       });
       if (!res.ok) throw new Error("Disconnect failed");
       setStores(prev => prev.filter(s => s.shop !== shop));
