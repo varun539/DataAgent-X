@@ -472,6 +472,31 @@ export default function Dashboard() {
   const accessLockedRef = useRef(false);
   const authTokenRef = useRef("");
 
+  const getSessionWithTimeout = async (timeoutMs = 8000) => {
+    let timeoutId: number | undefined;
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = window.setTimeout(() => {
+        reject(
+          new Error(
+            "Authentication session check timed out. Please refresh and try again."
+          )
+        );
+      }, timeoutMs);
+    });
+
+    try {
+      return await Promise.race([
+        supabase.auth.getSession(),
+        timeoutPromise,
+      ]);
+    } finally {
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+      }
+    }
+  };
+
   const getAuthHeaders = async (extra: Record<string, string> = {}) => {
     // Prefer the session token already obtained during dashboard initialization
     // so a slow/hung Supabase getSession() call cannot leave the dashboard in
@@ -485,19 +510,12 @@ export default function Dashboard() {
       };
     }
 
-    // If there is no cached token, bound the local session lookup as a final
-    // fallback. This timeout is independent from fetch() request timeouts.
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      window.setTimeout(
-        () => reject(new Error("Authentication session check timed out. Please refresh and try again.")),
-        8000
-      );
-    });
-
+    // If there is no cached token, use the same bounded session lookup used
+    // during dashboard initialization.
     const {
       data: { session },
       error,
-    } = await Promise.race([supabase.auth.getSession(), timeoutPromise]);
+    } = await getSessionWithTimeout();
 
     if (error || !session?.access_token) {
       throw new Error("Authentication session expired. Please log in again.");
@@ -1469,9 +1487,13 @@ export default function Dashboard() {
 
     const init = async () => {
       try {
-        const { data, error } = await supabase.auth.getSession();
+        const { data, error } = await getSessionWithTimeout();
+
         if (!mounted) return;
+
         if (error || !data?.session) {
+          setCheckingSession(false);
+          authTokenRef.current = "";
           router.replace("/login");
           return;
         }
@@ -1479,7 +1501,10 @@ export default function Dashboard() {
         authTokenRef.current = data.session.access_token;
         setUser(data.session.user);
         setUserEmail(data.session.user.email || "");
-        // Unblock dashboard shell immediately so user sees UI
+
+        // Unblock the dashboard shell immediately after the session itself
+        // is verified. Product/billing access is checked separately by
+        // loadDashboard().
         setCheckingSession(false);
 
         if (!loadingData) {
@@ -1491,6 +1516,7 @@ export default function Dashboard() {
         console.error("Dashboard auth init failed:", err);
         if (mounted) {
           setCheckingSession(false);
+          authTokenRef.current = "";
           router.replace("/login");
         }
       }
