@@ -63,28 +63,47 @@ export default function LoginPage() {
     text: string;
     type: "error" | "success";
   } | null>(null);
-  const [checkingAuth, setCheckingAuth] = useState(false);
+  const SESSION_CHECK_TIMEOUT_MS = 8000;
 
   // ── Session check ──────────────────────────
   useEffect(() => {
     let active = true;
+    let redirected = false;
 
-    supabase.auth
-      .getSession()
-      .then(({ data: { session } }) => {
-        if (!active) return;
-        if (session) {
+    const checkExistingSession = async () => {
+      try {
+        const result = await Promise.race([
+          supabase.auth.getSession(),
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Auth session check timed out")),
+              SESSION_CHECK_TIMEOUT_MS
+            )
+          ),
+        ]);
+
+        if (!active || redirected) return;
+
+        if (result.data.session) {
+          redirected = true;
           router.replace("/dashboard");
         }
-      })
-      .catch((err) => {
-        console.warn("Auth session check error:", err);
-      });
+      } catch (err) {
+        // A stalled/failed session check must never block the login page.
+        if (active) {
+          console.warn("Auth session check error:", err);
+        }
+      }
+    };
+
+    void checkExistingSession();
 
     const { data: sub } = supabase.auth.onAuthStateChange(
       (event, session) => {
-        if (!active) return;
-        if (event === "SIGNED_IN" && session) {
+        if (!active || redirected || !session) return;
+
+        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+          redirected = true;
           router.replace("/dashboard");
         }
       }
