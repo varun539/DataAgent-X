@@ -1,26 +1,27 @@
 /**
  * reports.ts — frontend report utility
  *
- * IMPORTANT: saveReport() is intentionally removed.
- * The backend (analyze.py) already saves to Supabase after every analysis.
- * Calling save from the frontend too = duplicate reports in history.
+ * IMPORTANT:
+ * - saveReport() is intentionally removed.
+ * - The backend saves reports after every analysis.
+ * - loadReports() MUST go through the backend API so authentication,
+ *   ownership and product/trial access are enforced centrally.
  *
- * loadReports() is kept but now just a thin wrapper —
- * the dashboard fetches reports via the backend API (/analyze/reports)
- * which is the single source of truth.
- *
- * This file is kept for any component that still imports from "@/lib/reports"
- * so it doesn't break builds.
+ * Do NOT query the Supabase `reports` table directly from the frontend.
  */
 
 import { supabase } from "@/lib/supabase";
+
+const API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
+).replace(/\/$/, "");
 
 // ─────────────────────────────────────────────
 // TYPES
 // ─────────────────────────────────────────────
 export interface ReportRow {
   id: string;
-  user_id: string;
+  user_id?: string;
   shop: string;
   report_type?: string;
   created_at: string;
@@ -29,40 +30,97 @@ export interface ReportRow {
 
 // ─────────────────────────────────────────────
 // saveReport — NO-OP
-// Backend handles persistence. Do not save from frontend.
+// Backend handles persistence.
 // ─────────────────────────────────────────────
 export async function saveReport(_report: any): Promise<void> {
-  // intentionally empty — backend saves via analyze.py
   return;
 }
 
 // ─────────────────────────────────────────────
-// loadReports — direct Supabase read (fallback)
-// The dashboard uses /analyze/reports API endpoint instead.
-// This function exists for any legacy component that imports it.
+// loadReports — BACKEND ONLY
+//
+// The backend /analyze/reports endpoint is the single
+// source of truth for report history.
+//
+// This function intentionally returns [] when access is
+// denied so legacy callers cannot accidentally surface
+// reports from a direct Supabase query.
 // ─────────────────────────────────────────────
 export async function loadReports(): Promise<any[]> {
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return [];
+  try {
+    const {
+      data: { session },
+      error: sessionError,
+    } = await supabase.auth.getSession();
 
-  const { data, error } = await supabase
-    .from("reports")
-    .select("id, shop, report_type, created_at, report_data")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(20);
+    if (sessionError) {
+      console.error(
+        "[reports.ts] auth session error:",
+        sessionError.message
+      );
+      return [];
+    }
 
-  if (error) {
-    console.error("[reports.ts] loadReports error:", error.message);
+    if (!session?.access_token) {
+      return [];
+    }
+
+    const response = await fetch(`${API_URL}/analyze/reports?limit=20`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      cache: "no-store",
+    });
+
+    if (response.status === 401) {
+      console.warn("[reports.ts] Session expired.");
+      return [];
+    }
+
+    if (response.status === 403) {
+      // Trial expired / product locked / access denied.
+      // Do not surface any cached or previously loaded rows.
+      return [];
+    }
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      console.error(
+        "[reports.ts] loadReports failed:",
+        response.status,
+        detail
+      );
+      return [];
+    }
+
+    const payload = await response.json();
+
+    const rows = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.reports)
+        ? payload.reports
+        : [];
+
+    return rows.map((row: any) => {
+      const reportData =
+        row?.report_data &&
+        typeof row.report_data === "object"
+          ? row.report_data
+          : {};
+
+      return {
+        ...reportData,
+        id: row?.id,
+        user_id: row?.user_id,
+        shop: row?.shop,
+        report_type: row?.report_type,
+        created_at: row?.created_at,
+      };
+    });
+  } catch (error) {
+    console.error("[reports.ts] loadReports error:", error);
     return [];
   }
-
-  // Flatten: spread report_data at top level, keep meta fields
-  return (data || []).map(row => ({
-    ...row.report_data,
-    id:          row.id,
-    shop:        row.shop,
-    report_type: row.report_type,
-    created_at:  row.created_at,
-  }));
 }
