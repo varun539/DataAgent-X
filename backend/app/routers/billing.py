@@ -165,71 +165,63 @@ async def init_user(
 # TRIAL HELPERS
 # ─────────────────────────────────────────────
 
-def _is_in_trial(created_at: str | None) -> bool:
-    """Check if user is within 7-day trial period."""
+def _parse_datetime(value: str | datetime | None) -> datetime | None:
+    """Parse a stored timestamp into an aware UTC datetime."""
 
-    if not created_at:
-        return False
+    if not value:
+        return None
 
     try:
-        if isinstance(created_at, str):
-            created_at = created_at.replace("Z", "+00:00")
-            signup_date = datetime.fromisoformat(created_at)
+        if isinstance(value, str):
+            value = value.replace("Z", "+00:00")
+            parsed = datetime.fromisoformat(value)
+        elif isinstance(value, datetime):
+            parsed = value
         else:
-            signup_date = created_at
+            return None
 
-        if signup_date.tzinfo is None:
-            signup_date = signup_date.replace(
-                tzinfo=timezone.utc
-            )
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
 
-        trial_end = signup_date + timedelta(days=TRIAL_DAYS)
-        now = datetime.now(timezone.utc)
-
-        return now < trial_end
+        return parsed.astimezone(timezone.utc)
 
     except Exception as exc:
-        logger.warning(
-            "Trial check failed: %s",
-            exc,
-        )
+        logger.warning("Datetime parsing failed: %s", exc)
+        return None
+
+
+def _get_trial_end(trial_start: str | datetime | None) -> datetime | None:
+    """Return the exact 7-day trial end timestamp."""
+
+    signup_date = _parse_datetime(trial_start)
+    if signup_date is None:
+        return None
+
+    return signup_date + timedelta(days=TRIAL_DAYS)
+
+
+def _is_in_trial(trial_start: str | datetime | None) -> bool:
+    """Check if user is within the exact 7-day trial period."""
+
+    trial_end = _get_trial_end(trial_start)
+    if trial_end is None:
         return False
 
+    return datetime.now(timezone.utc) < trial_end
 
-def _get_trial_days_left(created_at: str | None) -> int:
-    """Get how many days are left in the trial."""
 
-    if not created_at:
+def _get_trial_days_left(trial_start: str | datetime | None) -> int:
+    """Get whole calendar-like days remaining, rounded up from exact seconds."""
+
+    trial_end = _get_trial_end(trial_start)
+    if trial_end is None:
         return 0
 
-    try:
-        if isinstance(created_at, str):
-            created_at = created_at.replace("Z", "+00:00")
-            signup_date = datetime.fromisoformat(created_at)
-        else:
-            signup_date = created_at
+    remaining_seconds = (
+        trial_end - datetime.now(timezone.utc)
+    ).total_seconds()
 
-        if signup_date.tzinfo is None:
-            signup_date = signup_date.replace(
-                tzinfo=timezone.utc
-            )
-
-        trial_end = signup_date + timedelta(days=TRIAL_DAYS)
-
-        now = datetime.now(timezone.utc)
-
-        remaining_seconds = (
-            trial_end - now
-        ).total_seconds()
-
-        remaining = math.ceil(
-            remaining_seconds / 86400
-        )
-
-        return max(0, remaining)
-
-    except Exception:
-        return 0
+    return max(0, math.ceil(remaining_seconds / 86400))
 
 
 # ─────────────────────────────────────────────
@@ -265,7 +257,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
 
         # New user — create usage row + start trial
         if not rows:
-            now = datetime.now(timezone.utc).isoformat()
+            now_datetime = datetime.now(timezone.utc)
+            now = now_datetime.isoformat()
 
             sb.table("usage").insert({
                 "user_id": user_id,
@@ -276,6 +269,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "trial_start": now,
             }).execute()
 
+            trial_end = now_datetime + timedelta(days=TRIAL_DAYS)
+
             return {
                 "allowed": True,
                 "plan": "trial",
@@ -283,6 +278,8 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": TRIAL_DAYS,
+                "trial_ends_at": trial_end.isoformat(),
+                "server_now": now_datetime.isoformat(),
                 "trial_expired": False,
                 "product_locked": False,
                 "message": (
@@ -315,12 +312,17 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": limit,
                 "trial": False,
                 "trial_days_left": 0,
+                "trial_ends_at": None,
+                "server_now": datetime.now(timezone.utc).isoformat(),
                 "trial_expired": False,
                 "product_locked": False,
             }
 
         # Free plan but still in trial
         if in_trial:
+            trial_end = _get_trial_end(trial_start)
+            now = datetime.now(timezone.utc)
+
             return {
                 "allowed": True,
                 "plan": "trial",
@@ -328,6 +330,12 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": 999999,
                 "trial": True,
                 "trial_days_left": days_left,
+                "trial_ends_at": (
+                    trial_end.isoformat()
+                    if trial_end is not None
+                    else None
+                ),
+                "server_now": now.isoformat(),
                 "trial_expired": False,
                 "product_locked": False,
                 "message": (
@@ -343,6 +351,9 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
         # is that access ends at the 7-day trial boundary until the user pays.
         limit = row.get("analyses_limit", 3)
 
+        trial_end = _get_trial_end(trial_start)
+        now = datetime.now(timezone.utc)
+
         return {
             "allowed": False,
             "plan": "free",
@@ -350,6 +361,12 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "limit": limit,
             "trial": False,
             "trial_days_left": 0,
+            "trial_ends_at": (
+                trial_end.isoformat()
+                if trial_end is not None
+                else None
+            ),
+            "server_now": now.isoformat(),
             "trial_expired": True,
             "product_locked": True,
             "message": (
@@ -368,6 +385,9 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "used": 0,
             "limit": 0,
             "trial": False,
+            "trial_days_left": 0,
+            "trial_ends_at": None,
+            "server_now": datetime.now(timezone.utc).isoformat(),
             "trial_expired": False,
             "product_locked": True,
             "message": "Unable to verify account access. Please try again.",
@@ -1196,13 +1216,23 @@ async def lemonsqueezy_webhook(
     # Successful subscription payment
     # → create referral commission.
     if event_name == "subscription_payment_success":
-        await _create_referral_commission(
-            sb,
-            user_id=user_id,
-            plan=plan,
-            event=event,
-            event_name=event_name,
-        )
+        try:
+            await _create_referral_commission(
+                sb,
+                user_id=user_id,
+                plan=plan,
+                event=event,
+                event_name=event_name,
+            )
+        except Exception:
+            # A referral accounting failure must never prevent a valid
+            # customer payment from activating the paid plan.
+            logger.exception(
+                "Referral commission creation failed; "
+                "continuing paid-plan activation: user=%s event=%s",
+                user_id,
+                event_name,
+            )
 
     # Refunded subscription payment
     # → reverse existing commission.
@@ -1696,6 +1726,8 @@ async def get_usage(
             "can_analyze": access.get("allowed", False),
             "trial": access.get("trial", False),
             "trial_days_left": access.get("trial_days_left", 0),
+            "trial_ends_at": access.get("trial_ends_at"),
+            "server_now": access.get("server_now"),
             "trial_expired": access.get("trial_expired", False),
             "product_locked": access.get("product_locked", False),
             "message": access.get("message"),
@@ -1739,6 +1771,8 @@ async def get_trial_status(
         return {
             "in_trial": access.get("trial", False),
             "days_left": access.get("trial_days_left", 0),
+            "trial_ends_at": access.get("trial_ends_at"),
+            "server_now": access.get("server_now"),
             "plan": access.get("plan", "free"),
             "trial_expired": access.get("trial_expired", False),
             "product_locked": access.get("product_locked", False),
