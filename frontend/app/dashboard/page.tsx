@@ -446,7 +446,11 @@ export default function Dashboard() {
   const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
+  const [trialEndsAt, setTrialEndsAt] = useState<string | null>(null);
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const [trialCountdown, setTrialCountdown] = useState<string | null>(null);
   const [trialExpired, setTrialExpired] = useState(false);
+  const trialExpiryRefreshRef = useRef(false);
 
   // Product access is granted only to a verified paid plan or an active trial
   // normalized by applyUsage(). Unknown/stale plan values remain locked.
@@ -775,8 +779,7 @@ export default function Dashboard() {
 
     const activeTrial =
       u?.trial === true &&
-      !serverLocked &&
-      Number(u?.trial_days_left ?? 0) > 0;
+      !serverLocked;
 
     // Only these states are allowed to access the product:
     //   - paid Starter
@@ -802,9 +805,34 @@ export default function Dashboard() {
     setTrialExpired(productLocked);
 
     if (activeTrial) {
-      setTrialDaysLeft(Number(u.trial_days_left));
+      const nextTrialEndsAt =
+        typeof u?.trial_ends_at === "string"
+          ? u.trial_ends_at
+          : null;
+
+      const backendNowMs =
+        typeof u?.server_now === "string"
+          ? new Date(u.server_now).getTime()
+          : NaN;
+
+      const clientNowMs = Date.now();
+
+      setTrialDaysLeft(Number(u?.trial_days_left ?? 0));
+      setTrialEndsAt(nextTrialEndsAt);
+
+      if (Number.isFinite(backendNowMs)) {
+        setServerClockOffsetMs(backendNowMs - clientNowMs);
+      } else {
+        setServerClockOffsetMs(0);
+      }
+
+      trialExpiryRefreshRef.current = false;
     } else {
       setTrialDaysLeft(null);
+      setTrialEndsAt(null);
+      setServerClockOffsetMs(0);
+      setTrialCountdown(null);
+      trialExpiryRefreshRef.current = false;
     }
 
     if (productLocked) {
@@ -1471,6 +1499,63 @@ export default function Dashboard() {
     }
   }, [trialExpired]);
 
+  // Live trial countdown. The backend remains authoritative for access;
+  // this timer is display-only and re-checks the backend at the exact end.
+  useEffect(() => {
+    if (!trialEndsAt || trialExpired || userPlan !== "pro") {
+      setTrialCountdown(null);
+      return;
+    }
+
+    const trialEndsAtMs = new Date(trialEndsAt).getTime();
+
+    if (!Number.isFinite(trialEndsAtMs)) {
+      setTrialCountdown(null);
+      return;
+    }
+
+    const formatRemaining = (remainingMs: number) => {
+      const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+      const days = Math.floor(totalSeconds / 86400);
+      const hours = Math.floor((totalSeconds % 86400) / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const seconds = totalSeconds % 60;
+
+      return `${days}d ${hours}h ${minutes}m ${seconds}s`;
+    };
+
+    const tick = () => {
+      const adjustedNowMs = Date.now() + serverClockOffsetMs;
+      const remainingMs = trialEndsAtMs - adjustedNowMs;
+
+      if (remainingMs <= 0) {
+        setTrialCountdown("0d 0h 0m 0s");
+
+        if (!trialExpiryRefreshRef.current && userId) {
+          trialExpiryRefreshRef.current = true;
+          void loadUsage(userId);
+        }
+
+        return;
+      }
+
+      setTrialCountdown(formatRemaining(remainingMs));
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 1000);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [
+    trialEndsAt,
+    trialExpired,
+    userPlan,
+    serverClockOffsetMs,
+    userId,
+  ]);
+
   // Deliberately do not auto-open the latest saved report.
   // Users open reports explicitly from the sidebar.
 
@@ -1623,12 +1708,12 @@ export default function Dashboard() {
           <div className="flex flex-wrap items-center gap-2">
 
             {/* Trial Banner */}
-            {trialDaysLeft !== null && trialDaysLeft > 0 && (
+            {trialCountdown !== null && !trialExpired && (
               <div className="px-4 py-2 rounded-xl bg-indigo-500/90 backdrop-blur
                 border border-indigo-400/30 flex items-center gap-2 shadow-lg">
                 <Zap size={13} className="text-white flex-shrink-0" />
-                <span className="text-xs font-semibold text-white whitespace-nowrap">
-                  🎉 {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left · Full Pro
+                <span className="text-xs font-semibold text-white whitespace-nowrap tabular-nums">
+                  🎉 {trialCountdown} · Full Pro
                 </span>
                 <button
                   onClick={() => setShowUpgrade(true)}
