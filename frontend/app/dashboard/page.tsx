@@ -455,6 +455,13 @@ export default function Dashboard() {
     !trialExpired &&
     (userPlan === "starter" || userPlan === "pro");
 
+  // Shopify is a paid Pro-only capability. Active trial users receive
+  // Pro-level analysis features, but must not be offered Shopify OAuth/sync.
+  const shopifyProAccess =
+    hasProductAccess &&
+    userPlan === "pro" &&
+    trialDaysLeft === null;
+
   // API helpers
   // Report-list requests are isolated from store/usage requests.
   // This prevents one slow endpoint from making the sidebar look empty.
@@ -463,16 +470,40 @@ export default function Dashboard() {
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
   const accessLockedRef = useRef(false);
+  const authTokenRef = useRef("");
 
   const getAuthHeaders = async (extra: Record<string, string> = {}) => {
+    // Prefer the session token already obtained during dashboard initialization
+    // so a slow/hung Supabase getSession() call cannot leave the dashboard in
+    // "Loading your account access…" forever. Supabase auth state events keep
+    // this token current after refresh/sign-in.
+    if (authTokenRef.current) {
+      return {
+        Accept: "application/json",
+        Authorization: `Bearer ${authTokenRef.current}`,
+        ...extra,
+      };
+    }
+
+    // If there is no cached token, bound the local session lookup as a final
+    // fallback. This timeout is independent from fetch() request timeouts.
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      window.setTimeout(
+        () => reject(new Error("Authentication session check timed out. Please refresh and try again.")),
+        8000
+      );
+    });
+
     const {
       data: { session },
       error,
-    } = await supabase.auth.getSession();
+    } = await Promise.race([supabase.auth.getSession(), timeoutPromise]);
 
     if (error || !session?.access_token) {
       throw new Error("Authentication session expired. Please log in again.");
     }
+
+    authTokenRef.current = session.access_token;
 
     return {
       Accept: "application/json",
@@ -1299,7 +1330,7 @@ export default function Dashboard() {
   };
 
   const connectShopify = () => {
-    if (trialExpired || accessLockedRef.current || userPlan === "free") {
+    if (!shopifyProAccess || trialExpired || accessLockedRef.current) {
       setShowUpgrade(true);
       return;
     }
@@ -1313,10 +1344,9 @@ export default function Dashboard() {
 
   const handleSync = async () => {
     if (
-      !usageLoaded ||
+      !shopifyProAccess ||
       trialExpired ||
-      accessLockedRef.current ||
-      userPlan !== "pro"
+      accessLockedRef.current
     ) {
       setShowUpgrade(true);
       return;
@@ -1446,6 +1476,7 @@ export default function Dashboard() {
           return;
         }
 
+        authTokenRef.current = data.session.access_token;
         setUser(data.session.user);
         setUserEmail(data.session.user.email || "");
         // Unblock dashboard shell immediately so user sees UI
@@ -1471,9 +1502,15 @@ export default function Dashboard() {
     const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return;
       if (event === "SIGNED_OUT" || !session) {
+        authTokenRef.current = "";
         router.replace("/login");
         return;
       }
+
+      if (session.access_token) {
+        authTokenRef.current = session.access_token;
+      }
+
       if (event === "SIGNED_IN" && session) {
         setUser(session.user);
         setUserEmail(session.user.email || "");
@@ -1575,8 +1612,8 @@ export default function Dashboard() {
                 </button>
               </div>
             )}        
-            {/* Shopify connect bar */}
-            {hasProductAccess && (
+            {/* Shopify connect bar — Pro only */}
+            {shopifyProAccess && (
 <div className="flex items-center gap-1.5 bg-white/[0.03] border border-white/[0.06] rounded-xl px-3 py-1.5">
               <Store size={13} className="text-slate-500 flex-shrink-0" />
               <input
@@ -1597,18 +1634,13 @@ export default function Dashboard() {
               </button>
             
               <button
-                onClick={userPlan === "pro" ? handleSync : () => setShowUpgrade(true)}
+                onClick={handleSync}
                 disabled={syncing}
-                title={userPlan !== "pro" ? "Shopify sync requires Pro plan" : ""}
-                className={`px-3 py-1.5 rounded-lg text-white text-[11px] font-black flex items-center gap-1.5 transition-colors
-                  ${userPlan === "pro"
-                    ? "bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
-                    : "bg-slate-700 hover:bg-indigo-600 cursor-pointer"
-                  }`}
+                title="Shopify sync requires Pro plan"
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black flex items-center gap-1.5 transition-colors"
               >
-                {userPlan !== "pro" && <Lock size={10} />}
                 <RefreshCw size={11} className={syncing ? "animate-spin" : ""} />
-                {syncing ? "Syncing" : userPlan === "pro" ? "Sync" : "Sync ↑"}
+                {syncing ? "Syncing" : "Sync"}
               </button>       
             </div>
             )}
