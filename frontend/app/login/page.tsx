@@ -1,5 +1,5 @@
-"use client";
 
+"use client";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { motion, AnimatePresence } from "framer-motion";
@@ -69,48 +69,64 @@ export default function LoginPage() {
   useEffect(() => {
     let active = true;
     let redirected = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const redirectToDashboard = () => {
+      if (!active || redirected) return;
+      redirected = true;
+      router.replace("/dashboard");
+    };
 
     const checkExistingSession = async () => {
       try {
-        const result = await Promise.race([
-          supabase.auth.getSession(),
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () => reject(new Error("Auth session check timed out")),
-              SESSION_CHECK_TIMEOUT_MS
-            )
-          ),
-        ]);
+        const sessionPromise = supabase.auth.getSession();
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error("Auth session check timed out")),
+            SESSION_CHECK_TIMEOUT_MS
+          );
+        });
+
+        const result = await Promise.race([sessionPromise, timeoutPromise]);
 
         if (!active || redirected) return;
 
-        if (result.data.session) {
-          redirected = true;
-          router.replace("/dashboard");
+        if (result.data?.session?.access_token) {
+          redirectToDashboard();
         }
       } catch (err) {
         // A stalled/failed session check must never block the login page.
         if (active) {
           console.warn("Auth session check error:", err);
         }
+      } finally {
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
       }
     };
 
     void checkExistingSession();
 
+    // Only SIGNED_IN should trigger navigation here. TOKEN_REFRESHED can fire
+    // while the login page is open for an already-established session and
+    // should not create a second, competing navigation path.
     const { data: sub } = supabase.auth.onAuthStateChange(
       (event, session) => {
-        if (!active || redirected || !session) return;
+        if (!active || redirected || !session?.access_token) return;
 
-        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
-          redirected = true;
-          router.replace("/dashboard");
+        if (event === "SIGNED_IN") {
+          redirectToDashboard();
         }
       }
     );
 
     return () => {
       active = false;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
       sub.subscription.unsubscribe();
     };
   }, [router]);
@@ -251,7 +267,7 @@ export default function LoginPage() {
 
     try {
       if (mode === "login") {
-        const { error } =
+        const { data, error } =
           await supabase.auth.signInWithPassword({
             email,
             password,
@@ -265,7 +281,19 @@ export default function LoginPage() {
           return;
         }
 
-        router.push("/dashboard");
+        // The SIGNED_IN listener is the single navigation owner. Requiring a
+        // real access token here also prevents navigating when Supabase returns
+        // an unexpected empty session.
+        if (!data?.session?.access_token) {
+          setMessage({
+            text: "Login succeeded, but your session could not be established. Please try again.",
+            type: "error",
+          });
+          return;
+        }
+
+        // Do not call router.push here. onAuthStateChange(SIGNED_IN) performs
+        // the single dashboard navigation, avoiding competing redirects.
       } else {
         const callbackUrl = buildCallbackUrl();
 
@@ -303,7 +331,7 @@ export default function LoginPage() {
   const handleKeyDown = (
     e: React.KeyboardEvent
   ) => {
-    if (e.key === "Enter" && !loading) {
+    if (e.key === "Enter" && !loading && !googleLoading) {
       handleAuth();
     }
   };
