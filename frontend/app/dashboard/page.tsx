@@ -781,9 +781,27 @@ export default function Dashboard() {
       rawPlan === "starter" ||
       rawPlan === "pro";
 
+    // An active trial is valid only when the backend explicitly says it is
+    // active AND provides a valid future end timestamp plus server time.
+    // This prevents stale/malformed trial responses from becoming Pro access.
+    const trialEndsAtMs =
+      typeof u?.trial_ends_at === "string"
+        ? new Date(u.trial_ends_at).getTime()
+        : NaN;
+    const serverNowMs =
+      typeof u?.server_now === "string"
+        ? new Date(u.server_now).getTime()
+        : NaN;
+    const trialDaysLeftValue = Number(u?.trial_days_left ?? 0);
+
     const activeTrial =
       u?.trial === true &&
-      !serverLocked;
+      u?.trial_expired !== true &&
+      u?.product_locked !== true &&
+      trialDaysLeftValue > 0 &&
+      Number.isFinite(trialEndsAtMs) &&
+      Number.isFinite(serverNowMs) &&
+      trialEndsAtMs > serverNowMs;
 
     // Only these states are allowed to access the product:
     //   - paid Starter
@@ -821,13 +839,16 @@ export default function Dashboard() {
 
       const clientNowMs = Date.now();
 
-      setTrialDaysLeft(Number(u?.trial_days_left ?? 0));
+      setTrialDaysLeft(trialDaysLeftValue);
       setTrialEndsAt(nextTrialEndsAt);
 
       if (Number.isFinite(backendNowMs)) {
         setServerClockOffsetMs(backendNowMs - clientNowMs);
       } else {
+        // `activeTrial` already requires a valid server timestamp, so this is
+        // defensive only; fail closed rather than trusting the local clock.
         setServerClockOffsetMs(0);
+        setTrialCountdown(null);
       }
 
       trialExpiryRefreshRef.current = false;
@@ -953,6 +974,11 @@ export default function Dashboard() {
             setNewAnalysisMode(false);
             setFile(null);
             setTrialExpired(false);
+            setTrialCountdown(null);
+            setTrialEndsAt(null);
+            setTrialDaysLeft(null);
+            setServerClockOffsetMs(0);
+            trialExpiryRefreshRef.current = false;
             setUsageError(
               "Your login session has expired. Please log in again."
             );
@@ -973,6 +999,11 @@ export default function Dashboard() {
             setUsageLoaded(false);
             setUserPlan("free");
             setTrialExpired(false);
+            setTrialCountdown(null);
+            setTrialEndsAt(null);
+            setTrialDaysLeft(null);
+            setServerClockOffsetMs(0);
+            trialExpiryRefreshRef.current = false;
 
             accessLockedRef.current = true;
             reportsRequestIdRef.current += 1;
@@ -1530,7 +1561,9 @@ export default function Dashboard() {
       const remainingMs = trialEndsAtMs - adjustedNowMs;
 
       if (remainingMs <= 0) {
-        setTrialCountdown("0d 0h 0m 0s");
+        // Never display a zeroed "Full Pro" banner. The backend remains the
+        // authority, so clear the active countdown while access is rechecked.
+        setTrialCountdown(null);
 
         if (!trialExpiryRefreshRef.current && userId) {
           trialExpiryRefreshRef.current = true;
