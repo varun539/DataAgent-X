@@ -475,6 +475,10 @@ export default function Dashboard() {
   const openReportAbortRef = useRef<AbortController | null>(null);
   const accessLockedRef = useRef(false);
   const authTokenRef = useRef("");
+  const dashboardLoadRef = useRef<{ uid: string; promise: Promise<void> | null }>({
+    uid: "",
+    promise: null,
+  });
 
   const getSessionWithTimeout = async (timeoutMs = 8000) => {
     let timeoutId: number | undefined;
@@ -1025,24 +1029,21 @@ export default function Dashboard() {
     setComparisonReport(null);
     setReportOpenError("");
 
-    // Billing initialization remains best-effort. Existing users already
-    // have a usage row; brand-new users are treated as active trial users by
-    // the usage endpoint until the row is created.
-    void supabase.auth
-      .getSession()
-      .then(({ data: { session } }) => {
-        if (!session?.access_token) return;
-        return fetch(`${API_BASE}/billing/init-user`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.access_token}`,
-          },
-        });
-      })
-      .catch((err) => {
+    // Billing initialization remains best-effort. Reuse the authenticated
+    // token already captured from the dashboard auth flow rather than calling
+    // Supabase getSession() again during auth initialization.
+    const authToken = authTokenRef.current;
+    if (authToken) {
+      void fetch(`${API_BASE}/billing/init-user`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+      }).catch((err) => {
         console.warn("Billing initialization skipped:", err);
       });
+    }
 
     // STEP 1 — usage/access is authoritative.
     await loadUsage(uid);
@@ -1568,7 +1569,80 @@ export default function Dashboard() {
 
   useEffect(() => {
     let mounted = true;
-    let loadingData = false;
+    let redirectTimer: number | null = null;
+
+    const clearRedirectTimer = () => {
+      if (redirectTimer !== null) {
+        window.clearTimeout(redirectTimer);
+        redirectTimer = null;
+      }
+    };
+
+    const loadDashboardOnce = (uid: string) => {
+      if (!uid || !mounted) return Promise.resolve();
+
+      if (
+        dashboardLoadRef.current.uid === uid &&
+        dashboardLoadRef.current.promise
+      ) {
+        return dashboardLoadRef.current.promise;
+      }
+
+      const promise = loadDashboard(uid).finally(() => {
+        if (dashboardLoadRef.current.promise === promise) {
+          dashboardLoadRef.current = { uid: "", promise: null };
+        }
+      });
+
+      dashboardLoadRef.current = { uid, promise };
+      return promise;
+    };
+
+    const applyAuthenticatedSession = (session: any) => {
+      if (!mounted || !session?.user?.id || !session?.access_token) return;
+
+      clearRedirectTimer();
+      authTokenRef.current = session.access_token;
+      setUser(session.user);
+      setUserEmail(session.user.email || "");
+      setCheckingSession(false);
+
+      // Do not await loadDashboard from inside onAuthStateChange.
+      // Supabase can be holding its internal auth lock while dispatching
+      // the event; using the already-cached access token avoids that race.
+      void loadDashboardOnce(session.user.id).catch((err) => {
+        if (mounted) {
+          console.error("Dashboard data load failed:", err);
+        }
+      });
+    };
+
+    const scheduleUnauthenticatedRedirect = () => {
+      clearRedirectTimer();
+
+      // A transient null session can occur while the browser auth state is
+      // being restored. Give Supabase a moment and verify once more before
+      // sending the user to /login.
+      redirectTimer = window.setTimeout(async () => {
+        if (!mounted) return;
+
+        try {
+          const { data } = await getSessionWithTimeout(5000);
+          if (data?.session) {
+            applyAuthenticatedSession(data.session);
+            return;
+          }
+        } catch (err) {
+          console.warn("Final dashboard session check failed:", err);
+        }
+
+        if (mounted) {
+          authTokenRef.current = "";
+          setCheckingSession(false);
+          router.replace("/login");
+        }
+      }, 2000);
+    };
 
     const init = async () => {
       try {
@@ -1576,66 +1650,66 @@ export default function Dashboard() {
 
         if (!mounted) return;
 
-        if (error || !data?.session) {
-          setCheckingSession(false);
-          authTokenRef.current = "";
-          router.replace("/login");
+        if (error) {
+          console.warn("Dashboard session check returned an error:", error);
+          scheduleUnauthenticatedRedirect();
           return;
         }
 
-        authTokenRef.current = data.session.access_token;
-        setUser(data.session.user);
-        setUserEmail(data.session.user.email || "");
-
-        // Unblock the dashboard shell immediately after the session itself
-        // is verified. Product/billing access is checked separately by
-        // loadDashboard().
-        setCheckingSession(false);
-
-        if (!loadingData) {
-          loadingData = true;
-          await loadDashboard(data.session.user.id);
-          loadingData = false;
+        if (data?.session) {
+          applyAuthenticatedSession(data.session);
+        } else {
+          scheduleUnauthenticatedRedirect();
         }
       } catch (err) {
         console.error("Dashboard auth init failed:", err);
+
         if (mounted) {
-          setCheckingSession(false);
-          authTokenRef.current = "";
-          router.replace("/login");
+          scheduleUnauthenticatedRedirect();
         }
       }
     };
 
     window.scrollTo({ top: 0, behavior: "instant" });
-    init();
+    void init();
 
-    const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
-      if (event === "SIGNED_OUT" || !session) {
-        authTokenRef.current = "";
-        router.replace("/login");
-        return;
-      }
 
-      if (session.access_token) {
+      if (session?.access_token) {
         authTokenRef.current = session.access_token;
       }
 
-      if (event === "SIGNED_IN" && session) {
+      if (
+        session &&
+        (event === "INITIAL_SESSION" || event === "SIGNED_IN")
+      ) {
+        applyAuthenticatedSession(session);
+        return;
+      }
+
+      if (session && event === "USER_UPDATED") {
         setUser(session.user);
         setUserEmail(session.user.email || "");
+        return;
+      }
+
+      // TOKEN_REFRESHED only updates authTokenRef above. It must not reload
+      // the entire dashboard every time Supabase refreshes the JWT.
+      // Only a real SIGNED_OUT event should immediately clear the session.
+      // Do not treat INITIAL_SESSION/other transient null-session events as
+      // a logout, otherwise the dashboard can randomly bounce to /login.
+      if (event === "SIGNED_OUT") {
+        clearRedirectTimer();
+        authTokenRef.current = "";
         setCheckingSession(false);
-        if (!loadingData) {
-          loadingData = true;
-          await loadDashboard(session.user.id);
-          loadingData = false;
-        }
+        router.replace("/login");
       }
     });
 
     return () => {
       mounted = false;
+      clearRedirectTimer();
       sub.subscription.unsubscribe();
     };
   }, [router]);
