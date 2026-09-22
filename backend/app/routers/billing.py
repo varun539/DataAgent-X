@@ -93,6 +93,87 @@ def _supabase():
 # INITIALIZE USER
 # ─────────────────────────────────────────────
 
+def _get_auth_created_at(sb, user_id: str) -> datetime | None:
+    """Return the Supabase Auth account creation timestamp when available."""
+    try:
+        response = sb.auth.admin.get_user_by_id(user_id)
+        user = getattr(response, "user", None)
+        created_at = getattr(user, "created_at", None) if user else None
+        return _parse_datetime(created_at)
+    except Exception as exc:
+        logger.warning(
+            "Could not read Auth created_at for user=%s: %s",
+            user_id,
+            exc,
+        )
+        return None
+
+
+def _ensure_usage_row(sb, user_id: str) -> tuple[dict[str, Any], bool]:
+    """
+    Return the single usage row for a user, creating it exactly once from the
+    Auth account creation timestamp when possible. Existing rows are never
+    rewritten, so trial_start cannot reset on refresh or dashboard access.
+
+    The insert path re-reads after a conflict so concurrent callers converge
+    on the same persisted row. The database should enforce a unique user_id
+    constraint for full concurrency guarantees.
+    """
+    existing = (
+        sb.table("usage")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+
+    rows = existing.data or []
+    if rows:
+        return rows[0], False
+
+    now_datetime = datetime.now(timezone.utc)
+    trial_start = _get_auth_created_at(sb, user_id) or now_datetime
+    payload = {
+        "user_id": user_id,
+        "plan": "free",
+        "analyses_used": 0,
+        "analyses_limit": 3,
+        "trial_start": trial_start.isoformat(),
+        "created_at": now_datetime.isoformat(),
+    }
+
+    inserted = False
+    try:
+        sb.table("usage").insert(payload).execute()
+        inserted = True
+        logger.info(
+            "Initialized usage row for authenticated user=%s trial_start=%s",
+            user_id,
+            trial_start.isoformat(),
+        )
+    except Exception as exc:
+        # Another concurrent request may have inserted the row first. Re-read
+        # before failing so both callers use the same persisted trial_start.
+        logger.info(
+            "Usage initialization raced for user=%s; re-reading row: %s",
+            user_id,
+            exc,
+        )
+
+    created = (
+        sb.table("usage")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    created_rows = created.data or []
+    if not created_rows:
+        raise RuntimeError("Unable to initialize billing usage state")
+
+    return created_rows[0], inserted
+
+
 @router.post("/init-user")
 async def init_user(
     current_user_id: str = Depends(get_current_user_id),
@@ -109,41 +190,11 @@ async def init_user(
 
     try:
         supabase = _supabase()
-
-        existing = (
-            supabase
-            .table("usage")
-            .select("user_id")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-
-        if existing.data:
-            return {
-                "success": True,
-                "already_exists": True,
-            }
-
-        now = datetime.now(timezone.utc).isoformat()
-
-        supabase.table("usage").insert({
-            "user_id": user_id,
-            "plan": "trial",
-            "analyses_used": 0,
-            "analyses_limit": 999999,
-            "trial_start": now,
-            "created_at": now,
-        }).execute()
-
-        logger.info(
-            "Initialized usage row for authenticated user: %s",
-            user_id,
-        )
+        _, created = _ensure_usage_row(supabase, user_id)
 
         return {
             "success": True,
-            "already_exists": False,
+            "already_exists": not created,
         }
 
     except HTTPException:
@@ -255,40 +306,14 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
 
         rows = resp.data or []
 
-        # New user — create usage row + start trial
+        # Single initialization path: if no usage row exists, create it once
+        # using the Supabase Auth account creation timestamp when available.
+        # The rest of this function then evaluates the persisted row normally,
+        # so init-user and check_usage_limit cannot choose different trial starts.
         if not rows:
-            now_datetime = datetime.now(timezone.utc)
-            now = now_datetime.isoformat()
-
-            sb.table("usage").insert({
-                "user_id": user_id,
-                "plan": "free",
-                "analyses_used": 0,
-                "analyses_limit": 3,
-                "created_at": now,
-                "trial_start": now,
-            }).execute()
-
-            trial_end = now_datetime + timedelta(days=TRIAL_DAYS)
-
-            return {
-                "allowed": True,
-                "plan": "trial",
-                "used": 0,
-                "limit": 999999,
-                "trial": True,
-                "trial_days_left": TRIAL_DAYS,
-                "trial_ends_at": trial_end.isoformat(),
-                "server_now": now_datetime.isoformat(),
-                "trial_expired": False,
-                "product_locked": False,
-                "message": (
-                    f"🎉 You have {TRIAL_DAYS} days "
-                    "of free Pro access!"
-                ),
-            }
-
-        row = rows[0]
+            row, _ = _ensure_usage_row(sb, user_id)
+        else:
+            row = rows[0]
 
         plan = row.get("plan", "free")
         used = row.get("analyses_used", 0)
@@ -297,6 +322,22 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             row.get("trial_start")
             or row.get("created_at")
         )
+
+        if not trial_start:
+            logger.error("Usage row missing trial_start/created_at for user=%s", user_id)
+            return {
+                "allowed": False,
+                "plan": "unknown",
+                "used": used,
+                "limit": row.get("analyses_limit", 0),
+                "trial": False,
+                "trial_days_left": 0,
+                "trial_ends_at": None,
+                "server_now": datetime.now(timezone.utc).isoformat(),
+                "trial_expired": False,
+                "product_locked": True,
+                "message": "Unable to verify account access. Please try again.",
+            }
 
         in_trial = _is_in_trial(trial_start)
         days_left = _get_trial_days_left(trial_start)
