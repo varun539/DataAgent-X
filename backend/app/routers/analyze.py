@@ -613,6 +613,12 @@ async def get_usage(
             "plan_features": _get_plan_features(effective_plan),
             "trial": trial,
             "trial_days_left": access.get("trial_days_left", 0),
+
+            # IMPORTANT: these two server-authoritative timestamps are
+            # required by the dashboard's live trial countdown.
+            "trial_ends_at": access.get("trial_ends_at"),
+            "server_now": access.get("server_now"),
+
             "trial_expired": trial_expired,
             "product_locked": product_locked,
             # IMPORTANT:
