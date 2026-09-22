@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Syne } from "next/font/google";
 import "./globals.css";
+import PostLoginRouter from "@/components/PostLoginRouter";
 
 const syne = Syne({
   subsets: ["latin"],
@@ -16,12 +17,13 @@ export const metadata: Metadata = {
 
 export default function RootLayout({
   children,
-}: {
+}: Readonly<{
   children: React.ReactNode;
-}) {
+}>) {
   return (
     <html lang="en" className={`${syne.variable} h-full`}>
       <body className="min-h-full bg-[#060810] text-white font-sans">
+        <PostLoginRouter />
         {children}
       </body>
     </html>
