@@ -58,7 +58,13 @@ export async function GET(request: Request) {
     );
   }
 
-  const response = NextResponse.redirect(`${origin}/dashboard`);
+  // Send the authenticated browser to /login so the
+  // backend-verified PostLoginRouter can decide:
+  // admin -> /admin
+  // partner -> /partner
+  // customer -> /dashboard
+  const response = NextResponse.redirect(`${origin}/login`);
+
   const cookieStore = await cookies();
 
   const supabase = createServerClient(
