@@ -8,6 +8,7 @@ const API_URL = (
 
 const AUTH_EXCHANGE_TIMEOUT_MS = 8000;
 const REFERRAL_TIMEOUT_MS = 4000;
+const REFERRAL_COOKIE_NAME = "dax_referral_code";
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -38,8 +39,12 @@ export async function GET(request: Request) {
 
   const code = requestUrl.searchParams.get("code");
 
+  const cookieStore = await cookies();
+
   const referralCode =
-    requestUrl.searchParams.get("ref")?.trim().toUpperCase() || "";
+    requestUrl.searchParams.get("ref")?.trim().toUpperCase() ||
+    cookieStore.get(REFERRAL_COOKIE_NAME)?.value?.trim().toUpperCase() ||
+    "";
 
   if (!code) {
     return NextResponse.redirect(
@@ -58,14 +63,8 @@ export async function GET(request: Request) {
     );
   }
 
-  // Send the authenticated browser to /login so the
-  // backend-verified PostLoginRouter can decide:
-  // admin -> /admin
-  // partner -> /partner
-  // customer -> /dashboard
+  // PostLoginRouter owns the final role-based destination.
   const response = NextResponse.redirect(`${origin}/login`);
-
-  const cookieStore = await cookies();
 
   const supabase = createServerClient(
     supabaseUrl,
@@ -105,12 +104,11 @@ export async function GET(request: Request) {
   );
 
   try {
-    const { data, error } =
-      await withTimeout(
-        supabase.auth.exchangeCodeForSession(code),
-        AUTH_EXCHANGE_TIMEOUT_MS,
-        "Supabase auth code exchange timed out"
-      );
+    const { data, error } = await withTimeout(
+      supabase.auth.exchangeCodeForSession(code),
+      AUTH_EXCHANGE_TIMEOUT_MS,
+      "Supabase auth code exchange timed out"
+    );
 
     if (error || !data.session) {
       console.error("Auth code exchange failed:", error);
@@ -168,6 +166,15 @@ export async function GET(request: Request) {
           console.log(
             `Referral attributed: ${referralCode} -> ${user.id}`
           );
+
+          // Referral is now permanently stored in Supabase.
+          // Clear the temporary browser/server attribution after success.
+          response.cookies.set({
+            name: REFERRAL_COOKIE_NAME,
+            value: "",
+            path: "/",
+            maxAge: 0,
+          });
         }
       } catch (error) {
         console.error(
