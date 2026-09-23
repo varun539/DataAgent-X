@@ -75,6 +75,30 @@ def _get_store_id() -> str:
     return sid
 
 
+def _get_ls_test_mode() -> bool:
+    """
+    Decide whether Lemon Squeezy checkouts must be created in Test Mode.
+
+    For the current production testing phase this defaults to True.
+    Set LEMONSQUEEZY_TEST_MODE=false before switching the integration
+    back to live payments.
+    """
+    raw = os.getenv("LEMONSQUEEZY_TEST_MODE", "true").strip().lower()
+
+    if raw in ("1", "true", "yes", "on"):
+        return True
+
+    if raw in ("0", "false", "no", "off"):
+        return False
+
+    raise HTTPException(
+        status_code=500,
+        detail=(
+            "LEMONSQUEEZY_TEST_MODE must be true or false"
+        ),
+    )
+
+
 def _supabase():
     url = (
         os.getenv("SUPABASE_URL")
@@ -512,6 +536,7 @@ async def create_checkout(
 
     api_key = _get_ls_api_key()
     store_id = _get_store_id()
+    test_mode = _get_ls_test_mode()
 
     variant_id = os.getenv(
         (
@@ -569,6 +594,10 @@ async def create_checkout(
             "attributes": {
                 "store_id": int(store_id),
                 "variant_id": int(variant_id),
+                # Explicitly force the checkout into the intended
+                # Lemon Squeezy environment instead of relying only on
+                # account/UI state.
+                "test_mode": test_mode,
                 "checkout_data": {
                     "custom": {
                         "user_id": user_id,
@@ -638,22 +667,63 @@ async def create_checkout(
                 ),
             )
 
-        data = res.json()
+        try:
+            data = res.json()
+            checkout_data = data["data"]
+            checkout_attributes = checkout_data["attributes"]
+            url = checkout_attributes["url"]
+            checkout_id = str(checkout_data.get("id") or "")
+            returned_test_mode = checkout_attributes.get("test_mode")
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.exception(
+                "Invalid Lemon Squeezy checkout response: %s",
+                exc,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Lemon Squeezy returned an invalid checkout response.",
+            )
 
-        url = (
-            data["data"]
-            ["attributes"]
-            ["url"]
-        )
+        # The API returns whether this checkout was actually created
+        # in Test Mode. Refuse to continue if it does not match the
+        # environment we explicitly requested.
+        if returned_test_mode != test_mode:
+            logger.error(
+                "LS checkout mode mismatch: user=%s plan=%s "
+                "requested_test_mode=%s returned_test_mode=%s "
+                "checkout_id=%s store_id=%s variant_id=%s",
+                user_id,
+                plan,
+                test_mode,
+                returned_test_mode,
+                checkout_id,
+                store_id,
+                variant_id,
+            )
+
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "Lemon Squeezy checkout environment mismatch. "
+                    f"Requested test_mode={test_mode}, "
+                    f"received test_mode={returned_test_mode}."
+                ),
+            )
 
         logger.info(
-            "LS checkout created: user=%s plan=%s",
+            "LS checkout created: user=%s plan=%s "
+            "test_mode=%s checkout_id=%s store_id=%s variant_id=%s",
             user_id,
             plan,
+            returned_test_mode,
+            checkout_id or "<unknown>",
+            store_id,
+            variant_id,
         )
 
         return {
-            "url": url
+            "url": url,
+            "test_mode": returned_test_mode,
         }
 
     except HTTPException:
