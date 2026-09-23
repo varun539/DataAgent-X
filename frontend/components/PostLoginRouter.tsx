@@ -8,36 +8,83 @@ const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
 ).replace(/\/$/, "");
 
-async function resolvePostLoginRoute(accessToken: string): Promise<string> {
+const ROLE_CHECK_TIMEOUT_MS = 8000;
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
   try {
-    const adminResponse = await fetch(`${API_BASE}/billing/admin/metrics`, {
-      cache: "no-store",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
     });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
-    if (adminResponse.ok) return "/admin";
-    if (adminResponse.status === 401) return "/login";
-    if (adminResponse.status !== 403) return "/dashboard";
+async function resolvePostLoginRoute(
+  accessToken: string
+): Promise<string> {
+  try {
+    const headers = {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    };
 
-    const partnerResponse = await fetch(`${API_BASE}/referrals/partner/me`, {
-      cache: "no-store",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
+    const adminResponse = await fetchWithTimeout(
+      `${API_BASE}/billing/admin/metrics`,
+      {
+        cache: "no-store",
+        headers,
       },
-    });
+      ROLE_CHECK_TIMEOUT_MS
+    );
 
-    if (partnerResponse.ok) return "/partner";
-    if (partnerResponse.status === 401) return "/login";
+    if (adminResponse.ok) {
+      return "/admin";
+    }
 
-    // 403/404 means this authenticated user is not an active partner.
-    // Any other failure fails safely to the normal customer surface.
+    if (adminResponse.status === 401) {
+      return "/login";
+    }
+
+    if (adminResponse.status !== 403) {
+      return "/dashboard";
+    }
+
+    const partnerResponse = await fetchWithTimeout(
+      `${API_BASE}/referrals/partner/me`,
+      {
+        cache: "no-store",
+        headers,
+      },
+      ROLE_CHECK_TIMEOUT_MS
+    );
+
+    if (partnerResponse.ok) {
+      return "/partner";
+    }
+
+    if (partnerResponse.status === 401) {
+      return "/login";
+    }
+
+    // 403/404 or any other non-success response means
+    // this authenticated user should use the normal
+    // customer surface.
     return "/dashboard";
   } catch {
-    // Do not guess privileged roles when role detection is unavailable.
+    // Never grant a privileged destination when role
+    // detection is unavailable or times out.
     return "/dashboard";
   }
 }
@@ -47,16 +94,24 @@ export default function PostLoginRouter() {
   const router = useRouter();
 
   useEffect(() => {
-    if (pathname !== "/login") return;
+    if (pathname !== "/login") {
+      return;
+    }
 
     let mounted = true;
     let redirecting = false;
 
-    const routeAuthenticatedUser = async (accessToken: string) => {
-      if (!mounted || redirecting) return;
+    const routeAuthenticatedUser = async (
+      accessToken: string
+    ) => {
+      if (!mounted || redirecting) {
+        return;
+      }
+
       redirecting = true;
 
-      const destination = await resolvePostLoginRoute(accessToken);
+      const destination =
+        await resolvePostLoginRoute(accessToken);
 
       if (mounted) {
         router.replace(destination);
@@ -64,12 +119,18 @@ export default function PostLoginRouter() {
     };
 
     const checkExistingSession = async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
 
-      if (session?.access_token) {
-        await routeAuthenticatedUser(session.access_token);
+        if (session?.access_token) {
+          await routeAuthenticatedUser(
+            session.access_token
+          );
+        }
+      } catch {
+        // Stay on the login page when session lookup fails.
       }
     };
 
@@ -77,14 +138,19 @@ export default function PostLoginRouter() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (
-        (event === "SIGNED_IN" || event === "INITIAL_SESSION") &&
-        session?.access_token
-      ) {
-        void routeAuthenticatedUser(session.access_token);
+    } = supabase.auth.onAuthStateChange(
+      (event, session) => {
+        if (
+          (event === "SIGNED_IN" ||
+            event === "INITIAL_SESSION") &&
+          session?.access_token
+        ) {
+          void routeAuthenticatedUser(
+            session.access_token
+          );
+        }
       }
-    });
+    );
 
     return () => {
       mounted = false;
