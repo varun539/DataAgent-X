@@ -16,14 +16,19 @@ type Mode = "login" | "signup" | "forgot";
 export default function LoginPage() {
 const getReferralCode = (): string | null => {
 try {
-const stored = window.localStorage.getItem("dax_referral_code");
+const stored = window.localStorage.getItem(
+"dax_referral_code"
+);
 
 ```
   if (stored) {
     return stored;
   }
 
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(
+    window.location.search
+  );
+
   const ref = params.get("ref")?.trim();
 
   if (ref) {
@@ -303,7 +308,7 @@ e.key === "Enter" &&
 !loading &&
 !googleLoading
 ) {
-handleAuth();
+void handleAuth();
 }
 };
 
@@ -495,7 +500,7 @@ return ( <main className="min-h-screen bg-[#050507] text-white flex items-center
 
         {/* Submit */}
         <button
-          onClick={handleAuth}
+          onClick={() => void handleAuth()}
           disabled={
             loading || googleLoading
           }
@@ -599,5 +604,7 @@ return ( <main className="min-h-screen bg-[#050507] text-white flex items-center
     </p>
   </motion.div>
 </main>
+```
+
 );
 }
