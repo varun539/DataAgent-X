@@ -22,7 +22,6 @@ export default function ReferralCapture() {
           return;
         }
 
-        // Validate the referral code server-side before persisting it.
         const response = await fetch(`${API_URL}/referrals/validate`, {
           method: "POST",
           headers: {
@@ -44,23 +43,23 @@ export default function ReferralCapture() {
         } = await response.json();
 
         const referralCode = (
-          data.valid
-            ? data.referral_code || rawCode
-            : ""
-        ).trim().toUpperCase();
+          data.valid ? data.referral_code || rawCode : ""
+        )
+          .trim()
+          .toUpperCase();
 
         if (!referralCode || cancelled) {
           return;
         }
 
-        // Browser persistence: the existing login page already reads this.
+        // Persist for the existing login flow.
         window.localStorage.setItem(
           REFERRAL_STORAGE_KEY,
           referralCode
         );
 
-        // Server-visible persistence: the auth callback can use this
-        // even when the ?ref query parameter is no longer present.
+        // Also persist in a cookie so the server-side auth callback
+        // can recover the referral code after OAuth redirects.
         document.cookie = [
           `${REFERRAL_STORAGE_KEY}=${encodeURIComponent(referralCode)}`,
           "Path=/",
