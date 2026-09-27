@@ -1593,7 +1593,7 @@ async def get_admin_metrics(
                 sb.table("usage")
                 .select(
                     "user_id,plan,created_at,trial_start,"
-                    "analyses_used,analyses_limit"
+                    "analyses_used,analyses_limit,is_test_account"
                 )
                 .range(
                     offset,
@@ -1671,6 +1671,15 @@ async def get_admin_metrics(
                 in admin_user_ids
             )
 
+            is_test_account = bool(
+                row.get("is_test_account", False)
+            )
+
+            is_business_customer = (
+                not is_admin_user
+                and not is_test_account
+            )
+
             try:
                 analyses_used += int(
                     row.get("analyses_used")
@@ -1723,12 +1732,12 @@ async def get_admin_metrics(
                     new_users_30d += 1
 
             if plan == "starter":
-                if not is_admin_user:
+                if is_business_customer:
                     starter_customers += 1
                 continue
 
             if plan == "pro":
-                if not is_admin_user:
+                if is_business_customer:
                     pro_customers += 1
                 continue
 
