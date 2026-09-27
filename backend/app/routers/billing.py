@@ -1641,11 +1641,35 @@ async def get_admin_metrics(
         new_users_7d = 0
         new_users_30d = 0
 
+        admin_user_ids: set[str] = set()
+
+        try:
+            admin_response = (
+                sb.table("admin_users")
+                .select("user_id")
+                .execute()
+            )
+
+            admin_user_ids = {
+                str(admin_row["user_id"])
+                for admin_row in (admin_response.data or [])
+                if admin_row.get("user_id")
+            }
+        except Exception:
+            logger.exception(
+                "Failed to load admin users for business metrics"
+            )
+
         for row in rows:
             plan = str(
                 row.get("plan")
                 or "free"
             ).lower()
+
+            is_admin_user = (
+                str(row.get("user_id") or "")
+                in admin_user_ids
+            )
 
             try:
                 analyses_used += int(
@@ -1699,11 +1723,13 @@ async def get_admin_metrics(
                     new_users_30d += 1
 
             if plan == "starter":
-                starter_customers += 1
+                if not is_admin_user:
+                    starter_customers += 1
                 continue
 
             if plan == "pro":
-                pro_customers += 1
+                if not is_admin_user:
+                    pro_customers += 1
                 continue
 
             trial_start_raw = (
