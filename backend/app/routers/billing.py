@@ -37,13 +37,13 @@ TRIAL_DAYS = 7
 
 PLAN_CONFIG = {
     "starter": {
-        "analyses_limit": 10,
+        "analyses_limit": 30,
         "name": "Starter",
         "amount": 29,
         "variant_id": os.getenv("LEMONSQUEEZY_STARTER_ID", ""),
     },
     "pro": {
-        "analyses_limit": 999999,
+        "analyses_limit": 100,
         "name": "Pro",
         "amount": 49,
         "variant_id": os.getenv("LEMONSQUEEZY_PRO_ID", ""),
@@ -75,6 +75,30 @@ def _get_store_id() -> str:
     return sid
 
 
+def _get_ls_test_mode() -> bool:
+    """
+    Decide whether Lemon Squeezy checkouts must be created in Test Mode.
+
+    For the current production testing phase this defaults to True.
+    Set LEMONSQUEEZY_TEST_MODE=false before switching the integration
+    back to live payments.
+    """
+    raw = os.getenv("LEMONSQUEEZY_TEST_MODE", "true").strip().lower()
+
+    if raw in ("1", "true", "yes", "on"):
+        return True
+
+    if raw in ("0", "false", "no", "off"):
+        return False
+
+    raise HTTPException(
+        status_code=500,
+        detail=(
+            "LEMONSQUEEZY_TEST_MODE must be true or false"
+        ),
+    )
+
+
 def _supabase():
     url = (
         os.getenv("SUPABASE_URL")
@@ -93,6 +117,87 @@ def _supabase():
 # INITIALIZE USER
 # ─────────────────────────────────────────────
 
+def _get_auth_created_at(sb, user_id: str) -> datetime | None:
+    """Return the Supabase Auth account creation timestamp when available."""
+    try:
+        response = sb.auth.admin.get_user_by_id(user_id)
+        user = getattr(response, "user", None)
+        created_at = getattr(user, "created_at", None) if user else None
+        return _parse_datetime(created_at)
+    except Exception as exc:
+        logger.warning(
+            "Could not read Auth created_at for user=%s: %s",
+            user_id,
+            exc,
+        )
+        return None
+
+
+def _ensure_usage_row(sb, user_id: str) -> tuple[dict[str, Any], bool]:
+    """
+    Return the single usage row for a user, creating it exactly once from the
+    Auth account creation timestamp when possible. Existing rows are never
+    rewritten, so trial_start cannot reset on refresh or dashboard access.
+
+    The insert path re-reads after a conflict so concurrent callers converge
+    on the same persisted row. The database should enforce a unique user_id
+    constraint for full concurrency guarantees.
+    """
+    existing = (
+        sb.table("usage")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+
+    rows = existing.data or []
+    if rows:
+        return rows[0], False
+
+    now_datetime = datetime.now(timezone.utc)
+    trial_start = _get_auth_created_at(sb, user_id) or now_datetime
+    payload = {
+        "user_id": user_id,
+        "plan": "free",
+        "analyses_used": 0,
+        "analyses_limit": 3,
+        "trial_start": trial_start.isoformat(),
+        "created_at": now_datetime.isoformat(),
+    }
+
+    inserted = False
+    try:
+        sb.table("usage").insert(payload).execute()
+        inserted = True
+        logger.info(
+            "Initialized usage row for authenticated user=%s trial_start=%s",
+            user_id,
+            trial_start.isoformat(),
+        )
+    except Exception as exc:
+        # Another concurrent request may have inserted the row first. Re-read
+        # before failing so both callers use the same persisted trial_start.
+        logger.info(
+            "Usage initialization raced for user=%s; re-reading row: %s",
+            user_id,
+            exc,
+        )
+
+    created = (
+        sb.table("usage")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    created_rows = created.data or []
+    if not created_rows:
+        raise RuntimeError("Unable to initialize billing usage state")
+
+    return created_rows[0], inserted
+
+
 @router.post("/init-user")
 async def init_user(
     current_user_id: str = Depends(get_current_user_id),
@@ -109,41 +214,11 @@ async def init_user(
 
     try:
         supabase = _supabase()
-
-        existing = (
-            supabase
-            .table("usage")
-            .select("user_id")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-
-        if existing.data:
-            return {
-                "success": True,
-                "already_exists": True,
-            }
-
-        now = datetime.now(timezone.utc).isoformat()
-
-        supabase.table("usage").insert({
-            "user_id": user_id,
-            "plan": "trial",
-            "analyses_used": 0,
-            "analyses_limit": 999999,
-            "trial_start": now,
-            "created_at": now,
-        }).execute()
-
-        logger.info(
-            "Initialized usage row for authenticated user: %s",
-            user_id,
-        )
+        _, created = _ensure_usage_row(supabase, user_id)
 
         return {
             "success": True,
-            "already_exists": False,
+            "already_exists": not created,
         }
 
     except HTTPException:
@@ -165,71 +240,63 @@ async def init_user(
 # TRIAL HELPERS
 # ─────────────────────────────────────────────
 
-def _is_in_trial(created_at: str | None) -> bool:
-    """Check if user is within 7-day trial period."""
+def _parse_datetime(value: str | datetime | None) -> datetime | None:
+    """Parse a stored timestamp into an aware UTC datetime."""
 
-    if not created_at:
-        return False
+    if not value:
+        return None
 
     try:
-        if isinstance(created_at, str):
-            created_at = created_at.replace("Z", "+00:00")
-            signup_date = datetime.fromisoformat(created_at)
+        if isinstance(value, str):
+            value = value.replace("Z", "+00:00")
+            parsed = datetime.fromisoformat(value)
+        elif isinstance(value, datetime):
+            parsed = value
         else:
-            signup_date = created_at
+            return None
 
-        if signup_date.tzinfo is None:
-            signup_date = signup_date.replace(
-                tzinfo=timezone.utc
-            )
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
 
-        trial_end = signup_date + timedelta(days=TRIAL_DAYS)
-        now = datetime.now(timezone.utc)
-
-        return now < trial_end
+        return parsed.astimezone(timezone.utc)
 
     except Exception as exc:
-        logger.warning(
-            "Trial check failed: %s",
-            exc,
-        )
+        logger.warning("Datetime parsing failed: %s", exc)
+        return None
+
+
+def _get_trial_end(trial_start: str | datetime | None) -> datetime | None:
+    """Return the exact 7-day trial end timestamp."""
+
+    signup_date = _parse_datetime(trial_start)
+    if signup_date is None:
+        return None
+
+    return signup_date + timedelta(days=TRIAL_DAYS)
+
+
+def _is_in_trial(trial_start: str | datetime | None) -> bool:
+    """Check if user is within the exact 7-day trial period."""
+
+    trial_end = _get_trial_end(trial_start)
+    if trial_end is None:
         return False
 
+    return datetime.now(timezone.utc) < trial_end
 
-def _get_trial_days_left(created_at: str | None) -> int:
-    """Get how many days are left in the trial."""
 
-    if not created_at:
+def _get_trial_days_left(trial_start: str | datetime | None) -> int:
+    """Get whole calendar-like days remaining, rounded up from exact seconds."""
+
+    trial_end = _get_trial_end(trial_start)
+    if trial_end is None:
         return 0
 
-    try:
-        if isinstance(created_at, str):
-            created_at = created_at.replace("Z", "+00:00")
-            signup_date = datetime.fromisoformat(created_at)
-        else:
-            signup_date = created_at
+    remaining_seconds = (
+        trial_end - datetime.now(timezone.utc)
+    ).total_seconds()
 
-        if signup_date.tzinfo is None:
-            signup_date = signup_date.replace(
-                tzinfo=timezone.utc
-            )
-
-        trial_end = signup_date + timedelta(days=TRIAL_DAYS)
-
-        now = datetime.now(timezone.utc)
-
-        remaining_seconds = (
-            trial_end - now
-        ).total_seconds()
-
-        remaining = math.ceil(
-            remaining_seconds / 86400
-        )
-
-        return max(0, remaining)
-
-    except Exception:
-        return 0
+    return max(0, math.ceil(remaining_seconds / 86400))
 
 
 # ─────────────────────────────────────────────
@@ -263,35 +330,14 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
 
         rows = resp.data or []
 
-        # New user — create usage row + start trial
+        # Single initialization path: if no usage row exists, create it once
+        # using the Supabase Auth account creation timestamp when available.
+        # The rest of this function then evaluates the persisted row normally,
+        # so init-user and check_usage_limit cannot choose different trial starts.
         if not rows:
-            now = datetime.now(timezone.utc).isoformat()
-
-            sb.table("usage").insert({
-                "user_id": user_id,
-                "plan": "free",
-                "analyses_used": 0,
-                "analyses_limit": 3,
-                "created_at": now,
-                "trial_start": now,
-            }).execute()
-
-            return {
-                "allowed": True,
-                "plan": "trial",
-                "used": 0,
-                "limit": 999999,
-                "trial": True,
-                "trial_days_left": TRIAL_DAYS,
-                "trial_expired": False,
-                "product_locked": False,
-                "message": (
-                    f"🎉 You have {TRIAL_DAYS} days "
-                    "of free Pro access!"
-                ),
-            }
-
-        row = rows[0]
+            row, _ = _ensure_usage_row(sb, user_id)
+        else:
+            row = rows[0]
 
         plan = row.get("plan", "free")
         used = row.get("analyses_used", 0)
@@ -300,6 +346,22 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             row.get("trial_start")
             or row.get("created_at")
         )
+
+        if not trial_start:
+            logger.error("Usage row missing trial_start/created_at for user=%s", user_id)
+            return {
+                "allowed": False,
+                "plan": "unknown",
+                "used": used,
+                "limit": row.get("analyses_limit", 0),
+                "trial": False,
+                "trial_days_left": 0,
+                "trial_ends_at": None,
+                "server_now": datetime.now(timezone.utc).isoformat(),
+                "trial_expired": False,
+                "product_locked": True,
+                "message": "Unable to verify account access. Please try again.",
+            }
 
         in_trial = _is_in_trial(trial_start)
         days_left = _get_trial_days_left(trial_start)
@@ -315,19 +377,30 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "limit": limit,
                 "trial": False,
                 "trial_days_left": 0,
+                "trial_ends_at": None,
+                "server_now": datetime.now(timezone.utc).isoformat(),
                 "trial_expired": False,
                 "product_locked": False,
             }
 
         # Free plan but still in trial
         if in_trial:
+            trial_end = _get_trial_end(trial_start)
+            now = datetime.now(timezone.utc)
+
             return {
                 "allowed": True,
                 "plan": "trial",
                 "used": used,
-                "limit": 999999,
+                "limit": 20,
                 "trial": True,
                 "trial_days_left": days_left,
+                "trial_ends_at": (
+                    trial_end.isoformat()
+                    if trial_end is not None
+                    else None
+                ),
+                "server_now": now.isoformat(),
                 "trial_expired": False,
                 "product_locked": False,
                 "message": (
@@ -343,6 +416,9 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
         # is that access ends at the 7-day trial boundary until the user pays.
         limit = row.get("analyses_limit", 3)
 
+        trial_end = _get_trial_end(trial_start)
+        now = datetime.now(timezone.utc)
+
         return {
             "allowed": False,
             "plan": "free",
@@ -350,6 +426,12 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "limit": limit,
             "trial": False,
             "trial_days_left": 0,
+            "trial_ends_at": (
+                trial_end.isoformat()
+                if trial_end is not None
+                else None
+            ),
+            "server_now": now.isoformat(),
             "trial_expired": True,
             "product_locked": True,
             "message": (
@@ -368,47 +450,89 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
             "used": 0,
             "limit": 0,
             "trial": False,
+            "trial_days_left": 0,
+            "trial_ends_at": None,
+            "server_now": datetime.now(timezone.utc).isoformat(),
             "trial_expired": False,
             "product_locked": True,
             "message": "Unable to verify account access. Please try again.",
         }
 
 
-def increment_usage(user_id: str) -> None:
+def _rpc_bool(sb, function_name: str, params: dict[str, Any]) -> bool:
+    """Execute a boolean Supabase RPC and normalize its response."""
+    response = sb.rpc(
+        function_name,
+        params,
+    ).execute()
+
+    data = response.data
+
+    if isinstance(data, bool):
+        return data
+
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, dict):
+            return bool(next(iter(first.values()), False))
+        return bool(first)
+
+    return bool(data)
+
+
+def increment_usage(
+    user_id: str,
+    max_allowed: int,
+) -> bool:
+    """
+    Atomically reserve one analysis slot.
+
+    The database increments usage only while the authenticated user's
+    persisted counter remains below the authoritative limit.
+    Any database/RPC failure fails closed.
+    """
+    if max_allowed <= 0:
+        return False
+
     try:
         sb = _supabase()
-
-        resp = (
-            sb.table("usage")
-            .select("analyses_used")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
+        return _rpc_bool(
+            sb,
+            "consume_analysis_slot",
+            {
+                "target_user_id": user_id,
+                "max_allowed": max_allowed,
+            },
         )
-
-        rows = resp.data or []
-
-        if rows:
-            current = rows[0].get(
-                "analyses_used",
-                0,
-            )
-
-            sb.table("usage").update(
-                {
-                    "analyses_used": current + 1
-                }
-            ).eq(
-                "user_id",
-                user_id,
-            ).execute()
-
     except Exception as exc:
-        logger.warning(
-            "Usage increment failed: %s",
+        logger.exception(
+            "Atomic usage reservation failed for user=%s: %s",
+            user_id,
             exc,
         )
+        return False
 
+
+def release_analysis_slot(user_id: str) -> bool:
+    """
+    Return one reserved analysis slot after an analysis failure.
+    """
+    try:
+        sb = _supabase()
+        return _rpc_bool(
+            sb,
+            "release_analysis_slot",
+            {
+                "target_user_id": user_id,
+            },
+        )
+    except Exception as exc:
+        logger.exception(
+            "Atomic usage release failed for user=%s: %s",
+            user_id,
+            exc,
+        )
+        return False
 
 # ─────────────────────────────────────────────
 # CREATE CHECKOUT
@@ -451,6 +575,7 @@ async def create_checkout(
 
     api_key = _get_ls_api_key()
     store_id = _get_store_id()
+    test_mode = _get_ls_test_mode()
 
     variant_id = os.getenv(
         (
@@ -508,6 +633,10 @@ async def create_checkout(
             "attributes": {
                 "store_id": int(store_id),
                 "variant_id": int(variant_id),
+                # Explicitly force the checkout into the intended
+                # Lemon Squeezy environment instead of relying only on
+                # account/UI state.
+                "test_mode": test_mode,
                 "checkout_data": {
                     "custom": {
                         "user_id": user_id,
@@ -577,22 +706,63 @@ async def create_checkout(
                 ),
             )
 
-        data = res.json()
+        try:
+            data = res.json()
+            checkout_data = data["data"]
+            checkout_attributes = checkout_data["attributes"]
+            url = checkout_attributes["url"]
+            checkout_id = str(checkout_data.get("id") or "")
+            returned_test_mode = checkout_attributes.get("test_mode")
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.exception(
+                "Invalid Lemon Squeezy checkout response: %s",
+                exc,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Lemon Squeezy returned an invalid checkout response.",
+            )
 
-        url = (
-            data["data"]
-            ["attributes"]
-            ["url"]
-        )
+        # The API returns whether this checkout was actually created
+        # in Test Mode. Refuse to continue if it does not match the
+        # environment we explicitly requested.
+        if returned_test_mode != test_mode:
+            logger.error(
+                "LS checkout mode mismatch: user=%s plan=%s "
+                "requested_test_mode=%s returned_test_mode=%s "
+                "checkout_id=%s store_id=%s variant_id=%s",
+                user_id,
+                plan,
+                test_mode,
+                returned_test_mode,
+                checkout_id,
+                store_id,
+                variant_id,
+            )
+
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "Lemon Squeezy checkout environment mismatch. "
+                    f"Requested test_mode={test_mode}, "
+                    f"received test_mode={returned_test_mode}."
+                ),
+            )
 
         logger.info(
-            "LS checkout created: user=%s plan=%s",
+            "LS checkout created: user=%s plan=%s "
+            "test_mode=%s checkout_id=%s store_id=%s variant_id=%s",
             user_id,
             plan,
+            returned_test_mode,
+            checkout_id or "<unknown>",
+            store_id,
+            variant_id,
         )
 
         return {
-            "url": url
+            "url": url,
+            "test_mode": returned_test_mode,
         }
 
     except HTTPException:
@@ -1196,13 +1366,23 @@ async def lemonsqueezy_webhook(
     # Successful subscription payment
     # → create referral commission.
     if event_name == "subscription_payment_success":
-        await _create_referral_commission(
-            sb,
-            user_id=user_id,
-            plan=plan,
-            event=event,
-            event_name=event_name,
-        )
+        try:
+            await _create_referral_commission(
+                sb,
+                user_id=user_id,
+                plan=plan,
+                event=event,
+                event_name=event_name,
+            )
+        except Exception:
+            # A referral accounting failure must never prevent a valid
+            # customer payment from activating the paid plan.
+            logger.exception(
+                "Referral commission creation failed; "
+                "continuing paid-plan activation: user=%s event=%s",
+                user_id,
+                event_name,
+            )
 
     # Refunded subscription payment
     # → reverse existing commission.
@@ -1213,7 +1393,8 @@ async def lemonsqueezy_webhook(
             event_name=event_name,
         )
 
-    # Payment success → upgrade user.
+    # Payment success → activate paid plan and, for a new billing
+    # period, reset the monthly analysis quota exactly once.
     if event_name in (
         "order_created",
         "subscription_created",
@@ -1225,38 +1406,93 @@ async def lemonsqueezy_webhook(
             ]
 
             try:
+                data = event.get("data") or {}
+                attributes = data.get("attributes") or {}
+
                 customer_id = str(
-                    event.get("data", {})
-                    .get("relationships", {})
+                    data.get("relationships", {})
                     .get("customer", {})
                     .get("data", {})
                     .get("id", "")
                 )
 
-                (
-                    sb.table("usage")
-                    .upsert(
-                        {
-                            "user_id": user_id,
-                            "plan": plan,
-                            "analyses_used": 0,
-                            "analyses_limit": limit,
-                            "stripe_customer_id": customer_id,
-                        },
-                        on_conflict="user_id",
+                if event_name == "subscription_payment_success":
+                    invoice_id = str(
+                        data.get("id") or ""
                     )
-                    .execute()
-                )
+                    billing_reason = str(
+                        attributes.get("billing_reason") or ""
+                    ).strip().lower()
+
+                    if invoice_id:
+                        (
+                            sb.rpc(
+                                "apply_billing_payment",
+                                {
+                                    "target_user_id": user_id,
+                                    "target_plan": plan,
+                                    "target_limit": limit,
+                                    "target_customer_id": customer_id,
+                                    "target_invoice_id": invoice_id,
+                                    "target_billing_reason": billing_reason,
+                                },
+                            )
+                            .execute()
+                        )
+
+                        logger.info(
+                            "✅ Billing payment applied: user=%s "
+                            "plan=%s reason=%s invoice=%s",
+                            user_id,
+                            plan,
+                            billing_reason,
+                            invoice_id,
+                        )
+                    else:
+                        logger.error(
+                            "Payment-success webhook missing invoice ID; "
+                            "paid plan state not reset: user=%s",
+                            user_id,
+                        )
+
+                        (
+                            sb.table("usage")
+                            .upsert(
+                                {
+                                    "user_id": user_id,
+                                    "plan": plan,
+                                    "analyses_limit": limit,
+                                    "stripe_customer_id": customer_id,
+                                },
+                                on_conflict="user_id",
+                            )
+                            .execute()
+                        )
+
+                else:
+                    (
+                        sb.table("usage")
+                        .upsert(
+                            {
+                                "user_id": user_id,
+                                "plan": plan,
+                                "analyses_limit": limit,
+                                "stripe_customer_id": customer_id,
+                            },
+                            on_conflict="user_id",
+                        )
+                        .execute()
+                    )
 
                 logger.info(
-                    "✅ Upgraded: user=%s plan=%s",
+                    "✅ Paid plan state updated: user=%s plan=%s",
                     user_id,
                     plan,
                 )
 
             except Exception:
                 logger.exception(
-                    "Failed to upgrade user %s",
+                    "Failed to update paid plan state for user %s",
                     user_id,
                 )
 
@@ -1452,7 +1688,7 @@ async def get_admin_metrics(
                 sb.table("usage")
                 .select(
                     "user_id,plan,created_at,trial_start,"
-                    "analyses_used,analyses_limit"
+                    "analyses_used,analyses_limit,is_test_account"
                 )
                 .range(
                     offset,
@@ -1500,11 +1736,44 @@ async def get_admin_metrics(
         new_users_7d = 0
         new_users_30d = 0
 
+        admin_user_ids: set[str] = set()
+
+        try:
+            admin_response = (
+                sb.table("admin_users")
+                .select("user_id")
+                .execute()
+            )
+
+            admin_user_ids = {
+                str(admin_row["user_id"])
+                for admin_row in (admin_response.data or [])
+                if admin_row.get("user_id")
+            }
+        except Exception:
+            logger.exception(
+                "Failed to load admin users for business metrics"
+            )
+
         for row in rows:
             plan = str(
                 row.get("plan")
                 or "free"
             ).lower()
+
+            is_admin_user = (
+                str(row.get("user_id") or "")
+                in admin_user_ids
+            )
+
+            is_test_account = bool(
+                row.get("is_test_account", False)
+            )
+
+            is_business_customer = (
+                not is_admin_user
+                and not is_test_account
+            )
 
             try:
                 analyses_used += int(
@@ -1558,11 +1827,13 @@ async def get_admin_metrics(
                     new_users_30d += 1
 
             if plan == "starter":
-                starter_customers += 1
+                if is_business_customer:
+                    starter_customers += 1
                 continue
 
             if plan == "pro":
-                pro_customers += 1
+                if is_business_customer:
+                    pro_customers += 1
                 continue
 
             trial_start_raw = (
@@ -1696,6 +1967,8 @@ async def get_usage(
             "can_analyze": access.get("allowed", False),
             "trial": access.get("trial", False),
             "trial_days_left": access.get("trial_days_left", 0),
+            "trial_ends_at": access.get("trial_ends_at"),
+            "server_now": access.get("server_now"),
             "trial_expired": access.get("trial_expired", False),
             "product_locked": access.get("product_locked", False),
             "message": access.get("message"),
@@ -1739,6 +2012,8 @@ async def get_trial_status(
         return {
             "in_trial": access.get("trial", False),
             "days_left": access.get("trial_days_left", 0),
+            "trial_ends_at": access.get("trial_ends_at"),
+            "server_now": access.get("server_now"),
             "plan": access.get("plan", "free"),
             "trial_expired": access.get("trial_expired", False),
             "product_locked": access.get("product_locked", False),
