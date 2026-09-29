@@ -37,13 +37,13 @@ TRIAL_DAYS = 7
 
 PLAN_CONFIG = {
     "starter": {
-        "analyses_limit": 10,
+        "analyses_limit": 30,
         "name": "Starter",
         "amount": 29,
         "variant_id": os.getenv("LEMONSQUEEZY_STARTER_ID", ""),
     },
     "pro": {
-        "analyses_limit": 999999,
+        "analyses_limit": 100,
         "name": "Pro",
         "amount": 49,
         "variant_id": os.getenv("LEMONSQUEEZY_PRO_ID", ""),
@@ -392,7 +392,7 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
                 "allowed": True,
                 "plan": "trial",
                 "used": used,
-                "limit": 999999,
+                "limit": 20,
                 "trial": True,
                 "trial_days_left": days_left,
                 "trial_ends_at": (
@@ -459,41 +459,80 @@ def check_usage_limit(user_id: str) -> dict[str, Any]:
         }
 
 
-def increment_usage(user_id: str) -> None:
+def _rpc_bool(sb, function_name: str, params: dict[str, Any]) -> bool:
+    """Execute a boolean Supabase RPC and normalize its response."""
+    response = sb.rpc(
+        function_name,
+        params,
+    ).execute()
+
+    data = response.data
+
+    if isinstance(data, bool):
+        return data
+
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, dict):
+            return bool(next(iter(first.values()), False))
+        return bool(first)
+
+    return bool(data)
+
+
+def increment_usage(
+    user_id: str,
+    max_allowed: int,
+) -> bool:
+    """
+    Atomically reserve one analysis slot.
+
+    The database increments usage only while the authenticated user's
+    persisted counter remains below the authoritative limit.
+    Any database/RPC failure fails closed.
+    """
+    if max_allowed <= 0:
+        return False
+
     try:
         sb = _supabase()
-
-        resp = (
-            sb.table("usage")
-            .select("analyses_used")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
+        return _rpc_bool(
+            sb,
+            "consume_analysis_slot",
+            {
+                "target_user_id": user_id,
+                "max_allowed": max_allowed,
+            },
         )
-
-        rows = resp.data or []
-
-        if rows:
-            current = rows[0].get(
-                "analyses_used",
-                0,
-            )
-
-            sb.table("usage").update(
-                {
-                    "analyses_used": current + 1
-                }
-            ).eq(
-                "user_id",
-                user_id,
-            ).execute()
-
     except Exception as exc:
-        logger.warning(
-            "Usage increment failed: %s",
+        logger.exception(
+            "Atomic usage reservation failed for user=%s: %s",
+            user_id,
             exc,
         )
+        return False
 
+
+def release_analysis_slot(user_id: str) -> bool:
+    """
+    Return one reserved analysis slot after an analysis failure.
+    """
+    try:
+        sb = _supabase()
+        return _rpc_bool(
+            sb,
+            "release_analysis_slot",
+            {
+                "target_user_id": user_id,
+            },
+        )
+    except Exception as exc:
+        logger.exception(
+            "Atomic usage release failed for user=%s: %s",
+            user_id,
+            exc,
+        )
+        return False
 
 # ─────────────────────────────────────────────
 # CREATE CHECKOUT
@@ -1354,7 +1393,8 @@ async def lemonsqueezy_webhook(
             event_name=event_name,
         )
 
-    # Payment success → upgrade user.
+    # Payment success → activate paid plan and, for a new billing
+    # period, reset the monthly analysis quota exactly once.
     if event_name in (
         "order_created",
         "subscription_created",
@@ -1366,38 +1406,93 @@ async def lemonsqueezy_webhook(
             ]
 
             try:
+                data = event.get("data") or {}
+                attributes = data.get("attributes") or {}
+
                 customer_id = str(
-                    event.get("data", {})
-                    .get("relationships", {})
+                    data.get("relationships", {})
                     .get("customer", {})
                     .get("data", {})
                     .get("id", "")
                 )
 
-                (
-                    sb.table("usage")
-                    .upsert(
-                        {
-                            "user_id": user_id,
-                            "plan": plan,
-                            "analyses_used": 0,
-                            "analyses_limit": limit,
-                            "stripe_customer_id": customer_id,
-                        },
-                        on_conflict="user_id",
+                if event_name == "subscription_payment_success":
+                    invoice_id = str(
+                        data.get("id") or ""
                     )
-                    .execute()
-                )
+                    billing_reason = str(
+                        attributes.get("billing_reason") or ""
+                    ).strip().lower()
+
+                    if invoice_id:
+                        (
+                            sb.rpc(
+                                "apply_billing_payment",
+                                {
+                                    "target_user_id": user_id,
+                                    "target_plan": plan,
+                                    "target_limit": limit,
+                                    "target_customer_id": customer_id,
+                                    "target_invoice_id": invoice_id,
+                                    "target_billing_reason": billing_reason,
+                                },
+                            )
+                            .execute()
+                        )
+
+                        logger.info(
+                            "✅ Billing payment applied: user=%s "
+                            "plan=%s reason=%s invoice=%s",
+                            user_id,
+                            plan,
+                            billing_reason,
+                            invoice_id,
+                        )
+                    else:
+                        logger.error(
+                            "Payment-success webhook missing invoice ID; "
+                            "paid plan state not reset: user=%s",
+                            user_id,
+                        )
+
+                        (
+                            sb.table("usage")
+                            .upsert(
+                                {
+                                    "user_id": user_id,
+                                    "plan": plan,
+                                    "analyses_limit": limit,
+                                    "stripe_customer_id": customer_id,
+                                },
+                                on_conflict="user_id",
+                            )
+                            .execute()
+                        )
+
+                else:
+                    (
+                        sb.table("usage")
+                        .upsert(
+                            {
+                                "user_id": user_id,
+                                "plan": plan,
+                                "analyses_limit": limit,
+                                "stripe_customer_id": customer_id,
+                            },
+                            on_conflict="user_id",
+                        )
+                        .execute()
+                    )
 
                 logger.info(
-                    "✅ Upgraded: user=%s plan=%s",
+                    "✅ Paid plan state updated: user=%s plan=%s",
                     user_id,
                     plan,
                 )
 
             except Exception:
                 logger.exception(
-                    "Failed to upgrade user %s",
+                    "Failed to update paid plan state for user %s",
                     user_id,
                 )
 

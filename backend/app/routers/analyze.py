@@ -22,12 +22,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from app.core.supabase import get_supabase_admin
 from app.core.auth import get_current_user_id
 from app.services.analyzer import analyze_dataframe
-from app.routers.billing import check_usage_limit, increment_usage
+from app.routers.billing import (check_usage_limit, increment_usage, release_analysis_slot)
 
-from slowapi import Limiter
-from slowapi.util import get_remote_address
+from app.core.rate_limit import limiter
 
-limiter = Limiter(key_func=get_remote_address)
 router  = APIRouter()
 logger  = logging.getLogger("dataagentx.analyze")
 
@@ -398,6 +396,29 @@ async def analyze_csv(
     identifier_type, identifier_quality = _detect_identifier_type(df_raw)
     logger.info("Identifier detected: type=%s quality=%s", identifier_type, identifier_quality)
 
+    # ── Reserve analysis quota before expensive ML work ─────────
+    analysis_limit = int(
+        usage.get("limit") or 0
+    )
+
+    if not increment_usage(
+        user_id,
+        analysis_limit,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "limit_reached",
+                "plan": plan,
+                "used": usage.get("used", 0),
+                "limit": analysis_limit,
+                "message": (
+                    "Your analysis limit has been reached. "
+                    "Choose a paid plan to continue."
+                ),
+            },
+        )
+
     # ── Run ML analysis ──────────────────────
     try:
         result = await analyze_dataframe(
@@ -407,18 +428,30 @@ async def analyze_csv(
             metadata={"user_id": user_id},
         )
     except ValueError as exc:
+        if not release_analysis_slot(user_id):
+            logger.error(
+                "Failed to release reserved analysis slot "
+                "after validation failure: user=%s",
+                user_id,
+            )
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
+        if not release_analysis_slot(user_id):
+            logger.error(
+                "Failed to release reserved analysis slot "
+                "after analysis failure: user=%s",
+                user_id,
+            )
         logger.exception("Analysis failed")
-        raise HTTPException(status_code=500, detail=f"Analysis failed: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Analysis failed: {exc}",
+        )
 
     # ── Add identifier info to result ────────
     result["identifier_type"]    = identifier_type
     result["identifier_quality"] = identifier_quality
     result["total_rows"]         = len(df_raw)
-
-    # ── Increment usage ──────────────────────
-    increment_usage(user_id)
 
     # ── Apply plan feature gates ─────────────
     result = _apply_plan_gates(result, plan)
@@ -470,6 +503,12 @@ async def list_reports(
     limit: int = 20,
     current_user_id: str = Depends(get_current_user_id),
 ):
+    if limit < 1 or limit > 50:
+        raise HTTPException(
+            status_code=400,
+            detail="Limit must be between 1 and 50.",
+        )
+
     # Server-side report access gate.
     # This is independent of the frontend state, so an expired user
     # cannot retrieve report history even by calling the API directly.
@@ -613,12 +652,10 @@ async def get_usage(
             "plan_features": _get_plan_features(effective_plan),
             "trial": trial,
             "trial_days_left": access.get("trial_days_left", 0),
-
             # IMPORTANT: these two server-authoritative timestamps are
             # required by the dashboard's live trial countdown.
             "trial_ends_at": access.get("trial_ends_at"),
             "server_now": access.get("server_now"),
-
             "trial_expired": trial_expired,
             "product_locked": product_locked,
             # IMPORTANT:
