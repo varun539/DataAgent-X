@@ -11,6 +11,16 @@ const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
 ).replace(/\/$/, "");
 
+declare global {
+  interface Window {
+    LemonSqueezy?: {
+      Affiliate?: {
+        GetID?: () => string;
+      };
+    };
+  }
+}
+
 type Plan = "starter" | "pro";
 
 interface UpgradeModalProps {
@@ -54,13 +64,35 @@ export default function UpgradeModal({
         return;
       }
 
+      // Retrieve the Lemon Squeezy affiliate tracking ID captured
+      // from the visitor's ?aff=... referral link.
+      let affiliateTrackingId = "";
+
+      try {
+        affiliateTrackingId =
+          window.LemonSqueezy?.Affiliate?.GetID?.() || "";
+      } catch (error) {
+        console.warn(
+          "Unable to retrieve Lemon Squeezy affiliate tracking ID:",
+          error,
+        );
+      }
+
+      console.log(
+        "Lemon Squeezy affiliate tracking ID:",
+        affiliateTrackingId || "<none>",
+      );
+
       const response = await fetch(`${API_URL}/billing/create-checkout`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ plan }),
+        body: JSON.stringify({
+          plan,
+          affiliate_tracking_id: affiliateTrackingId,
+        }),
         signal: controller.signal,
       });
 
@@ -128,8 +160,12 @@ export default function UpgradeModal({
       >
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h2 className="text-2xl font-black text-white">Upgrade DataAgent X</h2>
-            <p className="text-slate-500 text-sm mt-1">Choose the plan that fits your store</p>
+            <h2 className="text-2xl font-black text-white">
+              Upgrade DataAgent X
+            </h2>
+            <p className="text-slate-500 text-sm mt-1">
+              Choose the plan that fits your store
+            </p>
           </div>
 
           <button
@@ -226,7 +262,11 @@ function PlanCard({
         </div>
       )}
 
-      <p className={`text-xs uppercase tracking-widest font-bold mb-3 ${pro ? "text-indigo-400" : "text-slate-500"}`}>
+      <p
+        className={`text-xs uppercase tracking-widest font-bold mb-3 ${
+          pro ? "text-indigo-400" : "text-slate-500"
+        }`}
+      >
         {name}
       </p>
 
@@ -237,10 +277,17 @@ function PlanCard({
 
       <p className="text-[11px] text-slate-600 mb-5">cancel anytime</p>
 
-      <ul className={`space-y-2.5 text-sm mb-6 flex-1 ${pro ? "text-slate-300" : "text-slate-400"}`}>
+      <ul
+        className={`space-y-2.5 text-sm mb-6 flex-1 ${
+          pro ? "text-slate-300" : "text-slate-400"
+        }`}
+      >
         {features.map((feature) => (
           <li key={feature} className="flex items-center gap-2">
-            <CheckCircle2 size={14} className="text-emerald-400 flex-shrink-0" />
+            <CheckCircle2
+              size={14}
+              className="text-emerald-400 flex-shrink-0"
+            />
             {feature}
           </li>
         ))}
