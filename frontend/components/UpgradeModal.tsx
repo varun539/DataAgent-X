@@ -15,7 +15,8 @@ declare global {
   interface Window {
     LemonSqueezy?: {
       Affiliate?: {
-        GetID?: () => string;
+        GetId?: () => string | null;
+        GetID?: () => string | null;
       };
     };
   }
@@ -66,11 +67,17 @@ export default function UpgradeModal({
 
       // Retrieve the Lemon Squeezy affiliate tracking ID captured
       // from the visitor's ?aff=... referral link.
+      //
+      // The currently served Lemon.js exposes GetId(), while Lemon's
+      // documented method spelling is GetID(), so support both safely.
       let affiliateTrackingId = "";
 
       try {
-        affiliateTrackingId =
-          window.LemonSqueezy?.Affiliate?.GetID?.() || "";
+        const getAffiliateId =
+          window.LemonSqueezy?.Affiliate?.GetId ||
+          window.LemonSqueezy?.Affiliate?.GetID;
+
+        affiliateTrackingId = getAffiliateId?.() || "";
       } catch (error) {
         console.warn(
           "Unable to retrieve Lemon Squeezy affiliate tracking ID:",
@@ -119,6 +126,7 @@ export default function UpgradeModal({
           data,
           response: text,
         });
+
         throw new Error(
           data.detail ||
             data.message ||
@@ -142,6 +150,7 @@ export default function UpgradeModal({
           error instanceof Error
             ? error.message
             : "Checkout failed. Please try again.";
+
         alert(message);
       }
 
@@ -184,7 +193,7 @@ export default function UpgradeModal({
             name="Starter"
             price="$29"
             features={[
-              "10 analyses per month",
+              "30 analyses per month",
               "Revenue forecasting",
               "Churn detection",
               "Customer risk alerts",
@@ -204,7 +213,7 @@ export default function UpgradeModal({
             popular
             pro
             features={[
-              "Unlimited analyses",
+              "100 analyses per month",
               "Shopify auto-sync (daily)",
               "Priority AI processing",
               "VIP customer tracking",
