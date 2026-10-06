@@ -5,12 +5,7 @@ import "./globals.css";
 
 import PostLoginRouter from "@/components/PostLoginRouter";
 import ReferralCapture from "@/components/ReferralCapture";
-
-declare global {
-  interface Window {
-    createLemonSqueezy?: () => void;
-  }
-}
+import LemonSqueezyScript from "@/components/LemonSqueezyScript";
 
 const syne = Syne({
   subsets: ["latin"],
@@ -42,13 +37,7 @@ export default function RootLayout({
         />
 
         {/* Lemon.js */}
-        <Script
-          src="https://app.lemonsqueezy.com/js/lemon.js"
-          strategy="afterInteractive"
-          onLoad={() => {
-            window.createLemonSqueezy?.();
-          }}
-        />
+        <LemonSqueezyScript />
 
         <ReferralCapture />
         <PostLoginRouter />
