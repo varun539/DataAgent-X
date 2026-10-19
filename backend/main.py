@@ -27,8 +27,7 @@ from app.routers.referrals import router as referrals_router
 
 from app.cron.scheduler import start_scheduler, stop_scheduler
 
-from slowapi import Limiter
-from slowapi.util import get_remote_address
+from app.core.rate_limit import limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
@@ -56,9 +55,6 @@ logger = logging.getLogger("dataagentx")
 # RATE LIMITING
 # ============================================================
 
-limiter = Limiter(
-    key_func=get_remote_address
-)
 
 
 # ============================================================
