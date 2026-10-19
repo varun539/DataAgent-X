@@ -1,7 +1,10 @@
-
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
+import {
+  Turnstile,
+  type TurnstileInstance,
+} from "@marsidev/react-turnstile";
 import { supabase } from "@/lib/supabase";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -73,6 +76,20 @@ export default function LoginPage() {
   const [googleLoading, setGoogleLoading] =
     useState(false);
 
+  // Only the public Cloudflare Sitekey belongs in frontend code.
+  const turnstileSiteKey =
+    process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
+
+  const turnstileRef = useRef<TurnstileInstance | null>(null);
+
+  const [captchaToken, setCaptchaToken] =
+    useState<string | null>(null);
+
+  const resetCaptcha = () => {
+    turnstileRef.current?.reset();
+    setCaptchaToken(null);
+  };
+
   const [message, setMessage] = useState<{
     text: string;
     type: "error" | "success";
@@ -99,7 +116,7 @@ export default function LoginPage() {
       return "Session expired. Please try again.";
     }
 
-    if (msg.includes("rate limit")) {
+    if (msg.toLowerCase().includes("rate limit")) {
       return "Too many attempts. Wait a minute and try again.";
     }
 
@@ -146,6 +163,24 @@ export default function LoginPage() {
       return;
     }
 
+    if (!turnstileSiteKey) {
+      setMessage({
+        text: "Security verification is not configured. Please try again later.",
+        type: "error",
+      });
+      return;
+    }
+
+    const token = captchaToken;
+
+    if (!token) {
+      setMessage({
+        text: "Please complete the security verification first.",
+        type: "error",
+      });
+      return;
+    }
+
     setLoading(true);
     setMessage(null);
 
@@ -155,6 +190,7 @@ export default function LoginPage() {
           email,
           {
             redirectTo: `${window.location.origin}/auth/reset-password`,
+            captchaToken: token,
           }
         );
 
@@ -175,6 +211,7 @@ export default function LoginPage() {
         type: "error",
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -209,6 +246,24 @@ export default function LoginPage() {
       return;
     }
 
+    if (!turnstileSiteKey) {
+      setMessage({
+        text: "Security verification is not configured. Please try again later.",
+        type: "error",
+      });
+      return;
+    }
+
+    const token = captchaToken;
+
+    if (!token) {
+      setMessage({
+        text: "Please complete the security verification first.",
+        type: "error",
+      });
+      return;
+    }
+
     setLoading(true);
     setMessage(null);
 
@@ -218,6 +273,9 @@ export default function LoginPage() {
           await supabase.auth.signInWithPassword({
             email,
             password,
+            options: {
+              captchaToken: token,
+            },
           });
 
         if (error) {
@@ -246,6 +304,7 @@ export default function LoginPage() {
             password,
             options: {
               emailRedirectTo: callbackUrl,
+              captchaToken: token,
             },
           });
 
@@ -268,6 +327,7 @@ export default function LoginPage() {
         type: "error",
       });
     } finally {
+      resetCaptcha();
       setLoading(false);
     }
   };
@@ -285,6 +345,7 @@ export default function LoginPage() {
   };
 
   const switchMode = (newMode: Mode) => {
+    resetCaptcha();
     setMode(newMode);
     setMessage(null);
     setEmail("");
@@ -465,6 +526,40 @@ export default function LoginPage() {
                   Forgot password?
                 </button>
               </div>
+            )}
+
+            {turnstileSiteKey ? (
+              <div className="flex justify-center py-2">
+                <Turnstile
+                  ref={turnstileRef}
+                  siteKey={turnstileSiteKey}
+                  options={{ refreshExpired: "manual" }}
+                  onSuccess={(token) => {
+                    setCaptchaToken(token);
+                    setMessage((current) =>
+                      current?.text ===
+                      "Security verification failed to load. Refresh the page and try again."
+                        ? null
+                        : current
+                    );
+                  }}
+                  onExpire={() => {
+                    setCaptchaToken(null);
+                    turnstileRef.current?.reset();
+                  }}
+                  onError={() => {
+                    setCaptchaToken(null);
+                    setMessage({
+                      text: "Security verification failed to load. Refresh the page and try again.",
+                      type: "error",
+                    });
+                  }}
+                />
+              </div>
+            ) : (
+              <p className="text-center text-xs text-amber-300">
+                Security verification is not configured.
+              </p>
             )}
 
             <button
