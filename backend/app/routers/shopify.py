@@ -545,7 +545,7 @@ def _run_sync_pipeline(
     shop: str,
     access_token: str,
     user_id: str,
-) -> None:
+) -> bool:
     """Fetch orders → ML analysis → save report → update job status."""
 
     def _safe_update(status: str, report_id: Optional[str] = None, error: Optional[str] = None):
@@ -620,9 +620,13 @@ def _run_sync_pipeline(
         }
         result.setdefault("_meta", {})
         result["_meta"]["shopify_snapshot"] = snapshot
+        result["_meta"]["risk_tracking_schema"] = 1
 
         # Re-check immediately before persisting protected report data.
         _require_product_access(user_id)
+
+        # Keep the complete tracking population out of report JSON.
+        tracking_records = result.pop("high_risk_customer_tracking", []) or []
 
         # Save report
         supabase = _get_supabase_admin()
@@ -638,6 +642,34 @@ def _run_sync_pipeline(
             ),
         }).execute()
 
+        # Persist the complete tracking population separately.
+        # Treat a tracking-write failure as a failed sync, not a successful one.
+        try:
+            from app.services.risk_tracking import replace_risk_tracking
+            replace_risk_tracking(
+                supabase, report_id, user_id, tracking_records
+            )
+        except Exception as tracking_exc:
+            logger.exception(
+                "[%s] Failed to persist private tracking for report %s",
+                job_id,
+                report_id,
+            )
+            try:
+                # Cascading deletion also removes partially written tracking rows.
+                supabase.table("reports").delete().eq(
+                    "id", report_id
+                ).eq("user_id", user_id).execute()
+            except Exception:
+                logger.exception(
+                    "[%s] Could not remove incomplete report %s",
+                    job_id,
+                    report_id,
+                )
+            raise RuntimeError(
+                f"Private risk tracking persistence failed for {report_id}"
+            ) from tracking_exc
+
         # Update last sync time
         supabase.table("shopify_connections").update({
             "last_sync_at": datetime.now(timezone.utc).isoformat(),
@@ -645,10 +677,12 @@ def _run_sync_pipeline(
 
         _safe_update("completed", report_id=report_id)
         logger.info("[%s] Done. report_id=%s", job_id, report_id)
+        return True
 
     except Exception as exc:
         logger.exception("[%s] Sync pipeline failed for %s", job_id, shop)
         _safe_update("failed", error=str(exc))
+        return False
 
 
 # ─────────────────────────────────────────────

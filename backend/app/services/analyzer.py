@@ -434,6 +434,7 @@ async def analyze_dataframe(
             avg_order_value = round(float(rev_series.mean()), 2) if len(rev_series) > 0 else 0.0
      # ── 10. Customer intelligence ─────────────
         high_risk_customers: list[dict] = []
+        high_risk_customer_tracking: list[dict] = []
         total_high_risk_customers = 0
         churn_alerts:        list[dict] = []
         customer_segments:   dict       = {"risky": [], "loyal": []}
@@ -565,6 +566,33 @@ async def analyze_dataframe(
                 total_high_risk_customers = int(len(high_risk))
                 if not high_risk.empty:
                     high_risk["reason"] = explain_churn_risk(high_risk)
+
+                    # Keep complete tracking details internally; dashboard arrays stay Top 10.
+                    tracking_columns = ["customer_id", "churn_risk", "reason"]
+                    if "recency" in high_risk.columns:
+                        tracking_columns.append("recency")
+
+                    high_risk_customer_tracking = [
+                        {
+                            "id": (
+                                lambda v: str(int(v))
+                                if str(v).replace(".0", "").isdigit()
+                                else str(v)
+                            )(item.get("customer_id", "Customer")),
+                            "score": float(item.get("churn_risk", 0)),
+                            "reason": str(
+                                item.get("reason", "Declining purchase frequency")
+                            ),
+                            "inactive_days": (
+                                int(item.get("recency", 0))
+                                if pd.notna(item.get("recency"))
+                                else 0
+                            ),
+                        }
+                        for item in high_risk.sort_values(
+                            "churn_risk", ascending=False
+                        )[tracking_columns].to_dict("records")
+                    ]
                     keep_cols = [c for c in ["customer_id","churn_risk","reason","recency","frequency","monetary"] if c in high_risk.columns]
                     high_risk_customers = (
                         high_risk[keep_cols]
@@ -752,6 +780,7 @@ async def analyze_dataframe(
 
             # ── Customer data ──
             "high_risk_customers":      high_risk_customers,
+            "high_risk_customer_tracking": high_risk_customer_tracking,
             "customer_segments":        customer_segments,
             "churn_insights":           churn_insights,
             "retention_actions":        retention_actions,

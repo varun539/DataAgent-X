@@ -102,12 +102,12 @@ ALWAYS state the timeframe clearly in your answer.
             # VIP customers
             vip = m.get("vip_customers") or m.get("top_customers") or []
             if vip:
-                kpis["vip_customers"] = vip[:5]
+                kpis["vip_customers"] = vip[:10]
 
             # At-risk customers
             risky = (m.get("customer_segments") or {}).get("risky") or m.get("at_risk_customers") or []
             if risky:
-                kpis["at_risk_customers"] = risky[:5]
+                kpis["at_risk_customers"] = risky[:10]
 
             # Product categories
             products = m.get("product_performance") or m.get("top_products") or m.get("product_categories") or []

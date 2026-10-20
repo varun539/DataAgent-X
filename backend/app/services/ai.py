@@ -135,11 +135,11 @@ MONEY LEAKS
 
 VIP CUSTOMERS
 --------------
-{chr(10).join(map(str, vip_customers[:5]))}
+{chr(10).join(map(str, vip_customers[:10]))}
 
 AT-RISK CUSTOMERS
 --------------
-{chr(10).join(map(str, risky_customers[:5]))}
+{chr(10).join(map(str, risky_customers[:10]))}
 """.strip()
 
 

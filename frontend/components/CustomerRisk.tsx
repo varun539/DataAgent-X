@@ -10,22 +10,62 @@ interface RiskCustomer {
   status?: "new" | "still_at_risk" | "won_back";
 }
 
+interface RiskComparisonTotals {
+  newly_at_risk?: number;
+  still_at_risk?: number;
+  won_back?: number;
+}
+
 export default function CustomerRisk({
   customers,
   wonBack = [],
   newlyAtRisk = [],
   stillAtRisk = [],
+  totalHighRiskCount,
+  comparisonTotals,
 }: {
   customers: RiskCustomer[];
   wonBack?: RiskCustomer[];
   newlyAtRisk?: RiskCustomer[];
   stillAtRisk?: RiskCustomer[];
+  totalHighRiskCount?: number;
+  comparisonTotals?: RiskComparisonTotals;
 }) {
-  // If we have comparison data use it, otherwise show all customers as flat list
-  const hasComparison = newlyAtRisk.length > 0 || stillAtRisk.length > 0 || wonBack.length > 0;
+  const toCount = (value: number | undefined, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : fallback;
+
+  const newlyAtRiskCount = toCount(
+    comparisonTotals?.newly_at_risk,
+    newlyAtRisk.length,
+  );
+  const stillAtRiskCount = toCount(
+    comparisonTotals?.still_at_risk,
+    stillAtRisk.length,
+  );
+  const wonBackCount = toCount(
+    comparisonTotals?.won_back,
+    wonBack.length,
+  );
+
+  // Keep display lists bounded, while headings use the full counts when available.
+  const visibleCustomers = (customers || []).slice(0, 10);
+  const visibleWonBack = wonBack.slice(0, 10);
+  const visibleNewlyAtRisk = newlyAtRisk.slice(0, 10);
+  const visibleStillAtRisk = stillAtRisk.slice(0, 10);
+
+  const hasComparison =
+    visibleNewlyAtRisk.length > 0 ||
+    visibleStillAtRisk.length > 0 ||
+    visibleWonBack.length > 0 ||
+    newlyAtRiskCount > 0 ||
+    stillAtRiskCount > 0 ||
+    wonBackCount > 0;
+
   const totalAtRisk = hasComparison
-    ? newlyAtRisk.length + stillAtRisk.length
-    : customers?.length || 0;
+    ? newlyAtRiskCount + stillAtRiskCount
+    : toCount(totalHighRiskCount, customers?.length || 0);
 
   return (
     <div className="bg-white/[0.03] border border-red-500/10 rounded-2xl p-6">
@@ -46,16 +86,16 @@ export default function CustomerRisk({
         <div className="space-y-4">
 
           {/* Won Back Section */}
-          {wonBack.length > 0 && (
+          {visibleWonBack.length > 0 && (
             <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
               <div className="flex items-center gap-2 mb-3">
                 <CheckCircle2 size={14} className="text-emerald-400" />
                 <p className="text-emerald-400 text-xs font-black uppercase tracking-widest">
-                  Won Back! ({wonBack.length})
+                  Won Back! ({wonBackCount})
                 </p>
               </div>
               <div className="space-y-2">
-                {wonBack.map((c, i) => (
+                {visibleWonBack.map((c, i) => (
                   <div key={i} className="flex items-center justify-between py-2 border-b border-emerald-500/10 last:border-0">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{c.id}</p>
@@ -73,16 +113,16 @@ export default function CustomerRisk({
           )}
 
           {/* Newly At Risk Section */}
-          {newlyAtRisk.length > 0 && (
+          {visibleNewlyAtRisk.length > 0 && (
             <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
               <div className="flex items-center gap-2 mb-3">
                 <Sparkles size={14} className="text-amber-400" />
                 <p className="text-amber-400 text-xs font-black uppercase tracking-widest">
-                  Newly Flagged ({newlyAtRisk.length})
+                  Newly Flagged ({newlyAtRiskCount})
                 </p>
               </div>
               <div className="space-y-2">
-                {newlyAtRisk.map((c, i) => (
+                {visibleNewlyAtRisk.map((c, i) => (
                   <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{c.id}</p>
@@ -106,16 +146,16 @@ export default function CustomerRisk({
           )}
 
           {/* Still At Risk Section */}
-          {stillAtRisk.length > 0 && (
+          {visibleStillAtRisk.length > 0 && (
             <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20">
               <div className="flex items-center gap-2 mb-3">
                 <TrendingDown size={14} className="text-red-400" />
                 <p className="text-red-400 text-xs font-black uppercase tracking-widest">
-                  Still At Risk ({stillAtRisk.length})
+                  Still At Risk ({stillAtRiskCount})
                 </p>
               </div>
               <div className="space-y-2">
-                {stillAtRisk.map((c, i) => (
+                {visibleStillAtRisk.map((c, i) => (
                   <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{c.id}</p>
@@ -139,7 +179,7 @@ export default function CustomerRisk({
           )}
 
           {/* All good state */}
-          {wonBack.length > 0 && newlyAtRisk.length === 0 && stillAtRisk.length === 0 && (
+          {visibleWonBack.length > 0 && newlyAtRiskCount === 0 && stillAtRiskCount === 0 && (
             <div className="text-center py-6">
               <CheckCircle2 size={32} className="text-emerald-400 mx-auto mb-3" />
               <p className="text-emerald-400 font-bold text-sm">No customers at risk!</p>
@@ -152,8 +192,8 @@ export default function CustomerRisk({
 
         /* ── FLAT LIST MODE (first upload) ── */
         <div className="space-y-2">
-          {customers?.length > 0 ? (
-            customers.map((c, i) => (
+          {visibleCustomers.length > 0 ? (
+            visibleCustomers.map((c, i) => (
               <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-white truncate">{c.id}</p>

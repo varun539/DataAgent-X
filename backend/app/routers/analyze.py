@@ -173,10 +173,29 @@ def _require_report_access(user_id: str) -> dict:
 # REPORT COMPARISON
 # ─────────────────────────────────────────────
 
+def _get_risk_records(report_data: dict) -> list[dict]:
+    """Return full tracking records, falling back for older reports."""
+    tracked = report_data.get("high_risk_customer_tracking")
+    if isinstance(tracked, list):
+        return [item for item in tracked if isinstance(item, dict)]
+    risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
+    return [item for item in risky if isinstance(item, dict)]
+
+
+def _risk_id_set(records: list[dict]) -> set[str]:
+    ids = set()
+    for record in records:
+        customer_id = _get_customer_identifier(record)
+        if customer_id != "unknown":
+            ids.add(customer_id)
+    return ids
+
+
 async def _compare_with_previous(
     user_id: str,
     new_result: dict,
     supabase,
+    current_tracking_records: list[dict] | None = None,
 ) -> dict:
     """
     Compare new report with previous to track customer changes.
@@ -189,80 +208,136 @@ async def _compare_with_previous(
     try:
         # Get last 2 reports for this user
         prev = supabase.table("reports").select(
-            "report_data"
+            "id, report_data"
         ).eq("user_id", user_id).order(
             "created_at", desc=True
         ).limit(2).execute()
 
         rows = prev.data or []
 
-        # No previous report → mark all customers as new
+        # First report: classify the full population but return a bounded list.
         if len(rows) < 2:
-            risky = (new_result.get("customer_segments") or {}).get("risky", [])
+            risky = (new_result.get("customer_segments") or {}).get("risky", []) or []
             for c in risky:
                 c["status"] = "new"
-            new_result["newly_at_risk"]      = risky
-            new_result["still_at_risk"]      = []
+
+            current_records = (
+                current_tracking_records
+                if current_tracking_records is not None
+                else _get_risk_records(new_result)
+            )
+            current_ids = _risk_id_set(current_records)
+
+            new_result["newly_at_risk"] = [
+                {**c, "status": "new"}
+                for c in current_records
+                if _get_customer_identifier(c) != "unknown"
+            ][:10]
+            new_result["still_at_risk"] = []
             new_result["won_back_customers"] = []
+            new_result["risk_comparison_totals"] = {
+                "newly_at_risk": len(current_ids),
+                "still_at_risk": 0,
+                "won_back": 0,
+            }
             return new_result
 
         prev_data = rows[1].get("report_data", {}) or {}
+        prev_report_id = rows[1].get("id")
+        previous_meta = prev_data.get("_meta") or {}
+        previous_uses_private_tracking = (
+            previous_meta.get("risk_tracking_schema") == 1
+        )
 
-        # Get previous at-risk customers
-        prev_risky_full = (
-            prev_data.get("customer_segments") or {}
-        ).get("risky", []) or []
+        # Read the prior full population from protected storage.
+        prev_risky_full: list[dict] = []
+        if prev_report_id:
+            try:
+                from app.services.risk_tracking import load_risk_tracking
+                prev_risky_full = load_risk_tracking(
+                    supabase, str(prev_report_id), user_id
+                )
+            except Exception as exc:
+                if previous_uses_private_tracking:
+                    raise RuntimeError(
+                        "Could not load the previous private risk snapshot"
+                    ) from exc
+                logger.warning(
+                    "Could not load legacy risk tracking: %s", exc
+                )
 
-        # Build previous risk ID set
-        prev_risky_ids = {
-            _get_customer_identifier(c)
-            for c in prev_risky_full
-            if _get_customer_identifier(c) != "unknown"
-        }
+        # Legacy reports may have only an embedded snapshot or Top 10 list.
+        # An empty private snapshot for a new-format report is authoritative.
+        if not prev_risky_full and not previous_uses_private_tracking:
+            prev_risky_full = _get_risk_records(prev_data)
+
+        prev_risky_ids = _risk_id_set(prev_risky_full)
 
         # Get new at-risk customers
         new_risky = (
             new_result.get("customer_segments") or {}
         ).get("risky", []) or []
 
-        # Build new risk ID set
-        new_risky_ids = {
-            _get_customer_identifier(c)
-            for c in new_risky
-            if _get_customer_identifier(c) != "unknown"
-        }
+        current_risky_full = (
+            current_tracking_records
+            if current_tracking_records is not None
+            else _get_risk_records(new_result)
+        )
+        new_risky_ids = _risk_id_set(current_risky_full)
 
-        # Tag each new at-risk customer
+        # Tag visible segment records for the dashboard.
         for c in new_risky:
             cid = _get_customer_identifier(c)
-            if cid in prev_risky_ids:
-                c["status"] = "still_at_risk"
-            else:
-                c["status"] = "new"
+            c["status"] = (
+                "still_at_risk" if cid in prev_risky_ids else "new"
+            )
+
+        # Classify the full tracked population, including customers outside Top 10.
+        current_risky_with_status = []
+        for record in current_risky_full:
+            cid = _get_customer_identifier(record)
+            if cid == "unknown":
+                continue
+
+            tagged = dict(record)
+            tagged["status"] = (
+                "still_at_risk" if cid in prev_risky_ids else "new"
+            )
+            current_risky_with_status.append(tagged)
 
         # Find won-back customers
         # Were at-risk before but NOT in new risky list = they bought again!
-        won_back = [
+        won_back_full = [
             {**c, "status": "won_back"}
             for c in prev_risky_full
             if _get_customer_identifier(c) not in new_risky_ids
             and _get_customer_identifier(c) != "unknown"
         ]
+        # Keep the UI list bounded while counting the full population below.
+        won_back = won_back_full[:10]
 
         # Add all to result
         new_result["won_back_customers"] = won_back
+        # Return bounded, highest-risk-first display lists, while totals use all IDs.
         new_result["newly_at_risk"] = [
-            c for c in new_risky if c.get("status") == "new"
-        ]
+            c for c in current_risky_with_status if c.get("status") == "new"
+        ][:10]
         new_result["still_at_risk"] = [
-            c for c in new_risky if c.get("status") == "still_at_risk"
-        ]
+            c for c in current_risky_with_status
+            if c.get("status") == "still_at_risk"
+        ][:10]
+
+        new_result["risk_comparison_totals"] = {
+            "newly_at_risk": len(new_risky_ids - prev_risky_ids),
+            "still_at_risk": len(new_risky_ids & prev_risky_ids),
+            "won_back": len(prev_risky_ids - new_risky_ids),
+        }
 
         logger.info(
             "Report comparison: %d new risk, %d still risk, %d won back",
-            len(new_result["newly_at_risk"]),
-            len(new_result["still_at_risk"]),
-            len(won_back),
+            new_result["risk_comparison_totals"]["newly_at_risk"],
+            new_result["risk_comparison_totals"]["still_at_risk"],
+            new_result["risk_comparison_totals"]["won_back"],
         )
 
         return new_result
@@ -280,6 +355,7 @@ async def _send_instant_churn_alert(
     user_id: str,
     result: dict,
     plan: str,
+    tracking_records: list[dict] | None = None,
 ) -> None:
     """
     Send instant churn alert after CSV upload.
@@ -303,9 +379,22 @@ async def _send_instant_churn_alert(
         email = user_obj.email
 
         # Extract high risk customers
-        risky     = (result.get("customer_segments") or {}).get("risky", []) or []
+        risky = (
+            tracking_records
+            if tracking_records is not None
+            else _get_risk_records(result)
+        )
         high_risk = [c for c in risky if (c.get("score") or 0) > 0.65]
         churn_risk = float(result.get("predicted_churn_risk", 0) or 0)
+
+        # The displayed customer list is capped at 10; use the full KPI count.
+        total_high_risk_count = (result.get("customers") or {}).get("total_high_risk")
+        if total_high_risk_count is None:
+            total_high_risk_count = (result.get("retention_metrics") or {}).get("high_risk_customers")
+        try:
+            total_high_risk_count = max(0, int(total_high_risk_count))
+        except (TypeError, ValueError):
+            total_high_risk_count = len(high_risk)
 
         if not high_risk:
             logger.info("No high risk customers in upload — skipping alert")
@@ -316,11 +405,12 @@ async def _send_instant_churn_alert(
             shop="Your Store (CSV Upload)",
             high_risk_customers=high_risk,
             churn_risk=churn_risk,
+            total_high_risk_count=total_high_risk_count,
         )
 
         logger.info(
             "✅ Instant churn alert sent → %s (%d at-risk, plan=%s)",
-            email, len(high_risk), plan
+            email, total_high_risk_count, plan
         )
 
     except Exception as exc:
@@ -453,6 +543,14 @@ async def analyze_csv(
     result["identifier_quality"] = identifier_quality
     result["total_rows"]         = len(df_raw)
 
+    # Keep the full population in memory only; never place it in report JSON.
+    tracking_records = result.pop("high_risk_customer_tracking", []) or []
+    tracking_report_id = str(result.get("session_id") or "")
+
+    # Distinguish new private-table snapshots from legacy reports.
+    if plan in ("trial", "starter", "pro"):
+        result.setdefault("_meta", {})["risk_tracking_schema"] = 1
+
     # ── Apply plan feature gates ─────────────
     result = _apply_plan_gates(result, plan)
 
@@ -468,16 +566,85 @@ async def analyze_csv(
             "created_at":  (result.get("_meta", {}) or {}).get("created_at"),
         }).execute()
     except Exception as exc:
-        logger.warning("Supabase save failed: %s", exc)
+        logger.exception(
+            "Supabase report save failed for %s", tracking_report_id
+        )
+        if not release_analysis_slot(user_id):
+            logger.error(
+                "Failed to release reserved analysis slot after report-save failure: user=%s",
+                user_id,
+            )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save the analysis report. Please retry.",
+        ) from exc
+
+    # Store complete tracking records separately for comparison-enabled plans.
+    if tracking_report_id and plan in ("trial", "starter", "pro"):
+        try:
+            from app.services.risk_tracking import replace_risk_tracking
+            replace_risk_tracking(
+                get_supabase_admin(),
+                tracking_report_id,
+                user_id,
+                tracking_records,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Failed to persist private risk tracking for %s: %s",
+                tracking_report_id,
+                exc,
+            )
+            # Do not leave an incomplete snapshot in report history.
+            try:
+                get_supabase_admin().table("reports").delete().eq(
+                    "id", tracking_report_id
+                ).eq("user_id", user_id).execute()
+            except Exception:
+                logger.exception(
+                    "Could not remove report with incomplete tracking: %s",
+                    tracking_report_id,
+                )
+            if not release_analysis_slot(user_id):
+                logger.error(
+                    "Failed to release reserved analysis slot after tracking failure: user=%s",
+                    user_id,
+                )
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "Customer-risk history could not be saved. "
+                    "Please retry after the database setup is corrected."
+                ),
+            ) from exc
 
     # ── Compare with previous report ─────────
     # Tags customers: won_back / still_at_risk / newly_at_risk
     if plan in ("trial", "starter", "pro"):
         try:
             supabase = get_supabase_admin()
-            result = await _compare_with_previous(user_id, result, supabase)
+            result = await _compare_with_previous(
+                user_id,
+                result,
+                supabase,
+                current_tracking_records=tracking_records,
+            )
         except Exception as exc:
             logger.warning("Report comparison failed: %s", exc)
+
+    # Persist comparison metadata after comparing against the previous report.
+    # Keep full tracking records in storage for future comparisons.
+    report_id = result.get("session_id")
+    if report_id:
+        try:
+            supabase = get_supabase_admin()
+            supabase.table("reports").update({
+                "report_data": result,
+            }).eq("id", report_id).eq("user_id", user_id).execute()
+        except Exception as exc:
+            logger.warning(
+                "Could not persist report comparison metadata: %s", exc
+            )
 
     # ── Instant churn alert ──────────────────
     # Fire and forget — doesn't block response
@@ -486,12 +653,15 @@ async def analyze_csv(
         try:
             import asyncio
             asyncio.create_task(
-                _send_instant_churn_alert(user_id, result, plan)
+                _send_instant_churn_alert(user_id, result, plan, tracking_records)
             )
         except Exception as exc:
             logger.warning("Could not schedule churn alert: %s", exc)
 
-    return result
+    # The full tracking list is internal; the API returns only display data.
+    response_result = dict(result)
+    response_result.pop("high_risk_customer_tracking", None)
+    return response_result
 
 
 # ─────────────────────────────────────────────
@@ -586,7 +756,17 @@ async def get_report(
         rows = resp.data or []
         if not rows:
             raise HTTPException(status_code=404, detail="Report not found")
-        return rows[0]["report_data"]
+        report_data = rows[0].get("report_data") or {}
+        if not isinstance(report_data, dict):
+            raise HTTPException(
+                status_code=500,
+                detail="Stored report data is invalid",
+            )
+
+        # Preserve full tracking data in storage, not in the browser response.
+        response_data = dict(report_data)
+        response_data.pop("high_risk_customer_tracking", None)
+        return response_data
     except HTTPException:
         raise
     except Exception as exc:
