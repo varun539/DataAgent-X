@@ -434,6 +434,7 @@ async def analyze_dataframe(
             avg_order_value = round(float(rev_series.mean()), 2) if len(rev_series) > 0 else 0.0
      # ── 10. Customer intelligence ─────────────
         high_risk_customers: list[dict] = []
+        total_high_risk_customers = 0
         churn_alerts:        list[dict] = []
         customer_segments:   dict       = {"risky": [], "loyal": []}
         customer_df: pd.DataFrame | None = None
@@ -493,7 +494,7 @@ async def analyze_dataframe(
                             vip_score=lambda x: x["total_spend"] * 0.7 + x["orders"] * 0.3
                         )
                         .sort_values("vip_score", ascending=False)
-                        .head(5)
+                        .head(10)
                     )
                     for _, row in vips.iterrows():
                         customer_segments["loyal"].append({
@@ -561,6 +562,7 @@ async def analyze_dataframe(
                     customer_df["churn_risk"] = (r_score * 0.5 + f_score * 0.3 + m_score * 0.2).clip(0, 0.95)
 
                 high_risk = customer_df[customer_df["churn_risk"] > 0.65].copy()
+                total_high_risk_customers = int(len(high_risk))
                 if not high_risk.empty:
                     high_risk["reason"] = explain_churn_risk(high_risk)
                     keep_cols = [c for c in ["customer_id","churn_risk","reason","recency","frequency","monetary"] if c in high_risk.columns]
@@ -570,7 +572,7 @@ async def analyze_dataframe(
                         .head(10)
                         .to_dict("records")
                     )
-                    for item in high_risk_customers[:5]:
+                    for item in high_risk_customers:
                         customer_segments["risky"].append({
                             "id":           (lambda v: str(int(v)) if str(v).replace(".0","").isdigit() else str(v))(item.get("customer_id", "Customer")),
                             "score":        float(item.get("churn_risk", 0)),
@@ -587,7 +589,7 @@ async def analyze_dataframe(
 
         # ── 11. KPI derivations ───────────────────
         total_cust   = max(len(customer_df), 1) if customer_df is not None else 1
-        risk_ratio   = len(high_risk_customers) / total_cust
+        risk_ratio   = total_high_risk_customers / total_cust
         health_score = round(max(0.0, 100.0 - (risk_ratio * 100.0)), 1)
 
         predicted_churn_risk = round(risk_ratio * 100, 1)
@@ -651,8 +653,8 @@ async def analyze_dataframe(
             "customer_health_score":   health_score,
             "top_drivers":             [f"{n} ({v*100:.1f}%)" for n,v in _feature_pairs(feature_imp)[:5]],
             "money_leaks":             [lk["message"] for lk in money_leaks],
-            "vip_customers":           [f"{c['id']} | ${round(c['total_spend'])}" for c in customer_segments["loyal"][:5]],
-            "risky_customers":         [f"{c['id']} ({round(c['score']*100)}% risk)" for c in customer_segments["risky"][:5]],
+            "vip_customers":           [f"{c['id']} | ${round(c['total_spend'])}" for c in customer_segments["loyal"][:10]],
+            "risky_customers":         [f"{c['id']} ({round(c['score']*100)}% risk)" for c in customer_segments["risky"][:10]],
             "product_breakdown": product_breakdown,
             "top_category": product_breakdown[0]["category"] if product_breakdown else "Unknown",
             "category_revenue": [
@@ -690,11 +692,11 @@ async def analyze_dataframe(
         ]
 
         churn_insights: list[str] = []
-        if high_risk_customers:
+        if total_high_risk_customers:
             churn_insights = [
-                f"{len(high_risk_customers)} customers are flagged as high churn risk.",
+                f"{total_high_risk_customers} customers are flagged as high churn risk.",
                 "Recent inactivity and low purchase frequency are the strongest warning signals.",
-                "Prioritize outreach to the top 5 highest-risk customers first.",
+                "Prioritize outreach to the top 10 highest-risk customers first.",
             ]
 
         pricing_impact = [
@@ -773,7 +775,7 @@ async def analyze_dataframe(
                 "warnings":        warnings_final,
                 "kpis": {
                     "forecast_confidence":  confidence,
-                    "high_risk_customers":  len(high_risk_customers),
+                    "high_risk_customers":  total_high_risk_customers,
                     "top_driver":           _top_driver(feature_imp),
                 },
             },
@@ -798,7 +800,7 @@ async def analyze_dataframe(
 
             "customers": {
                 "high_risk_customers": high_risk_customers,
-                "total_high_risk":     len(high_risk_customers),
+                "total_high_risk":     total_high_risk_customers,
                 "customer_alerts":     churn_alerts,
                 "retention_actions":   retention_actions,
                 "health_score": {
@@ -819,7 +821,7 @@ async def analyze_dataframe(
 
             "retention_metrics": {
                 "repeat_customer_rate":  repeat_rate,
-                "high_risk_customers":   len(high_risk_customers),
+                "high_risk_customers":   total_high_risk_customers,
                 "vip_customers":         len(customer_segments["loyal"]),
                 "customer_health_score": health_score,
             },
