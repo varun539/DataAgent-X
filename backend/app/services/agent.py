@@ -216,11 +216,10 @@ async def _chat_async(
             # "$4, 8 8 3"   → "$4,883"
             # "16,814. 4 4" → "16,814.44"
             for _ in range(30):
-                text = re.sub(r'(\d)\s+(\d)', r'\1\2', text)
-                text = re.sub(r'(\d+)\.\s+(\d+)', r'\1.\2', text)
-                text = re.sub(r'(\d),\s+(\d)', r'\1,\2', text)
-                text = re.sub(r'(\$\d+)\s+(\d)', r'\1\2', text)
-                text = re.sub(r'(\d+)\s*\n\s*(\d)', r'\1\2', text)
+                text = re.sub(r'(\d)[ \t]+(\d)', r'\1\2', text)
+                text = re.sub(r'(\d+)\.[ \t]+(\d+)', r'\1.\2', text)
+                text = re.sub(r'(\d),[ \t]+(\d)', r'\1,\2', text)
+                text = re.sub(r'(\$\d+)[ \t]+(\d)', r'\1\2', text)
             # ───────────────────────────────────────
 
             logger.info("AI response generated for: %s", message[:50])
