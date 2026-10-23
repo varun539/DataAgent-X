@@ -40,14 +40,14 @@ AUTO_QUESTIONS = [
 
 async def _generate_auto_qa(report_data: dict) -> list[dict]:
     """Auto-ask 8 key questions and return Q&A pairs."""
-    from app.services.agent import chat_with_data
+    from app.services.agent import chat_with_data_async
 
     qa_pairs = []
     history  = []
 
     for question in AUTO_QUESTIONS:
         try:
-            answer = chat_with_data(
+            answer = await chat_with_data_async(
                 message=question,
                 chat_history=history,
                 schema_profile=report_data.get("schema_profile", []),

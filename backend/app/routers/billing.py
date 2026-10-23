@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import math
+from urllib.parse import quote
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -567,6 +568,20 @@ async def create_checkout(
         body.get("plan", "starter")
     ).strip().lower()
 
+    # Lemon Squeezy affiliate tracking ID captured by the frontend.
+    # It is passed through to the generated checkout as the required
+    # `aff_ref` query parameter so backend-created checkouts retain
+    # affiliate attribution.
+    affiliate_tracking_id = str(
+        body.get("affiliate_tracking_id", "")
+    ).strip()
+
+    if affiliate_tracking_id and len(affiliate_tracking_id) > 128:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid affiliate tracking ID",
+        )
+
     if plan not in PLAN_CONFIG:
         raise HTTPException(
             status_code=400,
@@ -713,6 +728,15 @@ async def create_checkout(
             url = checkout_attributes["url"]
             checkout_id = str(checkout_data.get("id") or "")
             returned_test_mode = checkout_attributes.get("test_mode")
+
+            # Backend-created Lemon Squeezy checkout URLs need the
+            # affiliate tracking ID explicitly appended as `aff_ref`.
+            if affiliate_tracking_id:
+                separator = "&" if "?" in url else "?"
+                url = (
+                    f"{url}{separator}"
+                    f"aff_ref={quote(affiliate_tracking_id, safe='')}"
+                )
         except (ValueError, KeyError, TypeError) as exc:
             logger.exception(
                 "Invalid Lemon Squeezy checkout response: %s",

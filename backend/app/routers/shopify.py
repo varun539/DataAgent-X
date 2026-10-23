@@ -16,8 +16,6 @@ Fixed:
   7. sync-status — cleaner response shape matching frontend expectations
   8. Supabase errors now logged with context, not swallowed silently
 """
-from __future__ import annotations
-
 import asyncio
 import base64
 import hashlib
@@ -37,6 +35,7 @@ from supabase import create_client
 
 from app.services.analyzer import analyze_dataframe
 from app.core.auth import get_current_user_id
+from app.core.rate_limit import limiter
 from app.routers.billing import check_usage_limit
 from app.services.shopify import (
     fetch_shopify_customers,
@@ -438,7 +437,9 @@ async def shopify_callback(
 # MANUAL SYNC TRIGGER
 # ─────────────────────────────────────────────
 @router.post("/sync")
+@limiter.limit("5/minute")
 async def trigger_sync(
+    request: Request,
     background_tasks: BackgroundTasks,
     shop: str = Query(...),
     sync_type: str = Query("full", pattern="^(full|incremental)$"),

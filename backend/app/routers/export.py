@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import io
 import logging
 import re  
@@ -7,7 +5,7 @@ from datetime import datetime
 from typing import List, Optional
 
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse 
 from pydantic import BaseModel
 from reportlab.lib import colors
@@ -21,6 +19,7 @@ from reportlab.platypus import (
 
 from app.core.supabase import get_supabase_admin
 from app.core.auth import get_current_user_id
+from app.core.rate_limit import limiter
 from app.routers.billing import check_usage_limit
 
 router = APIRouter()
@@ -123,7 +122,9 @@ def _section(elements, styles, title: str):
 # ─────────────────────────────────────────────
 
 @router.get("/pdf/{report_id}")
+@limiter.limit("10/minute")
 async def export_pdf_get(
+    request: Request,
     report_id: str,
     current_user_id: str = Depends(get_current_user_id),
 ):
@@ -139,7 +140,9 @@ async def export_pdf_get(
 # ─────────────────────────────────────────────
 
 @router.post("/pdf/{report_id}")
+@limiter.limit("5/minute")
 async def export_pdf_post(
+    request: Request,
     report_id: str,
     body: PDFRequest,
     current_user_id: str = Depends(get_current_user_id),

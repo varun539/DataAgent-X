@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -21,6 +23,33 @@ def _normalize_shop(shop: str) -> str:
     shop = shop.replace("https://", "").replace("http://", "")
     shop = shop.rstrip("/")
     return shop
+
+
+def _validate_shop_domain(shop: str) -> str:
+    shop = _normalize_shop(shop)
+
+    if not re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com",
+        shop,
+    ):
+        raise ValueError("Invalid Shopify shop domain")
+
+    return shop
+
+
+def _validate_shopify_url(url: str, shop: str) -> str:
+    parsed = urlsplit(url)
+
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != shop
+        or parsed.port not in (None, 443)
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError("Invalid Shopify pagination URL")
+
+    return url
 
 
 def _extract_next_url(link_header: str) -> str | None:
@@ -94,7 +123,7 @@ def fetch_shopify_orders(
     - Uses only fields needed for analytics
     - Returns clean, flattened order records
     """
-    shop = _normalize_shop(shop)
+    shop = _validate_shop_domain(shop)
     if not shop:
         raise ValueError("Shop domain is required")
     if not access_token:
@@ -154,6 +183,7 @@ def fetch_shopify_orders(
                     headers=headers,
                     params=params,
                     timeout=REQUEST_TIMEOUT,
+                    allow_redirects=False,
                 )
 
                 if response.status_code == 429:
@@ -185,8 +215,14 @@ def fetch_shopify_orders(
                     if len(orders) >= max_orders:
                         break
 
-            next_url = _extract_next_url(response.headers.get("Link", ""))
-            if not next_url:
+            raw_next_url = _extract_next_url(response.headers.get("Link", ""))
+            if not raw_next_url:
+                break
+
+            try:
+                next_url = _validate_shopify_url(raw_next_url, shop)
+            except ValueError:
+                logger.error("Rejected invalid Shopify pagination URL for %s", shop)
                 break
 
             # Shopify REST API throttling guard
@@ -208,7 +244,7 @@ def fetch_shopify_customers(
     """
     Fetch Shopify customers for retention analytics.
     """
-    shop = _normalize_shop(shop)
+    shop = _validate_shop_domain(shop)
     if not shop:
         raise ValueError("Shop domain is required")
     if not access_token:
@@ -236,6 +272,7 @@ def fetch_shopify_customers(
             headers=headers,
             params=params,
             timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
         )
         response.raise_for_status()
 
@@ -274,7 +311,7 @@ def fetch_shopify_products(
     """
     Fetch Shopify products for product analytics.
     """
-    shop = _normalize_shop(shop)
+    shop = _validate_shop_domain(shop)
     if not shop:
         raise ValueError("Shop domain is required")
     if not access_token:
@@ -302,6 +339,7 @@ def fetch_shopify_products(
             headers=headers,
             params=params,
             timeout=REQUEST_TIMEOUT,
+            allow_redirects=False,
         )
         response.raise_for_status()
 
@@ -341,14 +379,14 @@ def fetch_shopify_products(
 
 def test_connection(shop: str, access_token: str) -> dict[str, Any]:
     """Quick health check. Returns shop info + recent order count."""
-    shop = _normalize_shop(shop)
+    shop = _validate_shop_domain(shop)
     if not shop:
         return {"connected": False, "error": "Shop domain is required"}
 
     try:
         url = f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/shop.json"
         headers = {"X-Shopify-Access-Token": access_token}
-        resp = requests.get(url, headers=headers, timeout=10)
+        resp = requests.get(url, headers=headers, timeout=10, allow_redirects=False)
         resp.raise_for_status()
         shop_data = resp.json().get("shop", {})
 
