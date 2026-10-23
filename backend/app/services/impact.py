@@ -81,18 +81,18 @@ Respond EXACTLY in format:
 
     try:
         from openai import AsyncOpenAI
-        client = AsyncOpenAI(api_key=key)
+        async with AsyncOpenAI(api_key=key) as client:
 
-        res = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
-            max_tokens=250
-        )
+            res = await client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.3,
+                max_tokens=250
+            )
 
-        text = res.choices[0].message.content.strip()
+            text = res.choices[0].message.content.strip()
 
-        return text if _valid(text) else _fallback(data_summary)
+            return text if _valid(text) else _fallback(data_summary)
 
     except Exception as e:
         logger.warning(f"Impact failed: {e}")

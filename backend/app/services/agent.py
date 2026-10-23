@@ -83,7 +83,7 @@ ALWAYS state the timeframe clearly in your answer.
                 "high_risk_customers":   m.get("high_risk_customers"),
                 "currency":              m.get("currency", "$"),
                 "top_revenue_driver":    m.get("top_driver") or m.get("top_revenue_driver"),
-            
+
                 # ← Product data for AI copilot answers
                 "product_breakdown":   m.get("product_breakdown") or [],
                 "top_products":        (m.get("product_breakdown") or [])[:5],
@@ -97,7 +97,7 @@ ALWAYS state the timeframe clearly in your answer.
                 ],
             }
 
-            
+
 
             # VIP customers
             vip = m.get("vip_customers") or m.get("top_customers") or []
@@ -193,42 +193,42 @@ async def _chat_async(
         from openai import AsyncOpenAI
         import re
 
-        client = AsyncOpenAI(api_key=key)
-        system_prompt = _build_system_prompt(schema_profile, metrics, insights)
+        async with AsyncOpenAI(api_key=key) as client:
+            system_prompt = _build_system_prompt(schema_profile, metrics, insights)
 
-        messages = [{"role": "system", "content": system_prompt}]
-        if chat_history:
-            messages.extend(chat_history[-6:])
-        messages.append({"role": "user", "content": message})
+            messages = [{"role": "system", "content": system_prompt}]
+            if chat_history:
+                messages.extend(chat_history[-6:])
+            messages.append({"role": "user", "content": message})
 
-        res = await client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=messages,
-            temperature=0.3,
-            max_tokens=500,
-        )
+            res = await client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=messages,
+                temperature=0.3,
+                max_tokens=500,
+            )
 
-        text = res.choices[0].message.content.strip()
+            text = res.choices[0].message.content.strip()
 
-        # ── Nuclear number cleaning ──────────────
-        # Fixes ALL patterns GPT uses to split numbers:
-        # "$3,894. 8 6" → "$3,894.86"
-        # "$4, 8 8 3"   → "$4,883"
-        # "16,814. 4 4" → "16,814.44"
-        for _ in range(30):
-            text = re.sub(r'(\d)\s+(\d)', r'\1\2', text)
-            text = re.sub(r'(\d+)\.\s+(\d+)', r'\1.\2', text)
-            text = re.sub(r'(\d),\s+(\d)', r'\1,\2', text)
-            text = re.sub(r'(\$\d+)\s+(\d)', r'\1\2', text)
-            text = re.sub(r'(\d+)\s*\n\s*(\d)', r'\1\2', text)
-        # ───────────────────────────────────────
+            # ── Nuclear number cleaning ──────────────
+            # Fixes ALL patterns GPT uses to split numbers:
+            # "$3,894. 8 6" → "$3,894.86"
+            # "$4, 8 8 3"   → "$4,883"
+            # "16,814. 4 4" → "16,814.44"
+            for _ in range(30):
+                text = re.sub(r'(\d)\s+(\d)', r'\1\2', text)
+                text = re.sub(r'(\d+)\.\s+(\d+)', r'\1.\2', text)
+                text = re.sub(r'(\d),\s+(\d)', r'\1,\2', text)
+                text = re.sub(r'(\$\d+)\s+(\d)', r'\1\2', text)
+                text = re.sub(r'(\d+)\s*\n\s*(\d)', r'\1\2', text)
+            # ───────────────────────────────────────
 
-        logger.info("AI response generated for: %s", message[:50])
-        return text if _valid(text) else _fallback(message)
+            logger.info("AI response generated for: %s", message[:50])
+            return text if _valid(text) else _fallback(message)
 
     except Exception as e:
         logger.error("Chat failed: %s", e)
-        return _fallback(message) 
+        return _fallback(message)
 
 
 async def chat_with_data_async(
