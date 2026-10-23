@@ -40,14 +40,14 @@ AUTO_QUESTIONS = [
 
 async def _generate_auto_qa(report_data: dict) -> list[dict]:
     """Auto-ask 8 key questions and return Q&A pairs."""
-    from app.services.agent import chat_with_data
+    from app.services.agent import chat_with_data_async
 
     qa_pairs = []
     history  = []
 
     for question in AUTO_QUESTIONS:
         try:
-            answer = chat_with_data(
+            answer = await chat_with_data_async(
                 message=question,
                 chat_history=history,
                 schema_profile=report_data.get("schema_profile", []),
@@ -79,12 +79,23 @@ async def _generate_auto_qa(report_data: dict) -> list[dict]:
     return qa_pairs
 
 
-def _get_high_risk_ids(report_data: dict) -> set:
-    risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
+def _get_high_risk_ids(
+    report_data: dict,
+    tracking_records: list[dict] | None = None,
+) -> set:
+    # An explicitly supplied list, including an empty one, is authoritative.
+    risky = tracking_records
+    if risky is None:
+        risky = report_data.get("high_risk_customer_tracking")
+    if not isinstance(risky, list):
+        risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
+
     return {
         str(c.get("id") or c.get("customer_id", ""))
         for c in risky
-        if (c.get("score") or 0) > 0.65
+        if isinstance(c, dict)
+        and str(c.get("id") or c.get("customer_id", "")).strip()
+        and (c.get("score", c.get("risk_score", 0)) or 0) > 0.65
     }
 
 
@@ -452,17 +463,62 @@ async def _run_weekly_sync():
 
             try:
                 prev_reports = supabase.table("reports").select(
-                    "report_data"
+                    "id, report_data"
                 ).eq("user_id", user_id).eq(
                     "shop", shop
                 ).order("created_at", desc=True).limit(2).execute()
 
-                prev_data     = prev_reports.data or [{}]
-                prev_report   = prev_data[1].get("report_data", {}) if len(prev_data) > 1 else {}
-                prev_risk_ids = _get_high_risk_ids(prev_report)
+                prev_data = prev_reports.data or []
+                prev_report = (
+                    prev_data[1].get("report_data", {}) or {}
+                    if len(prev_data) > 1 else {}
+                )
+                prev_report_id = (
+                    prev_data[1].get("id") if len(prev_data) > 1 else None
+                )
+
+                # A marker distinguishes a valid empty snapshot from legacy data.
+                previous_meta = prev_report.get("_meta") or {}
+                previous_uses_private_tracking = (
+                    previous_meta.get("risk_tracking_schema") == 1
+                )
+                prev_tracking_records = None
+                if prev_report_id:
+                    try:
+                        from app.services.risk_tracking import load_risk_tracking
+                        prev_tracking_records = load_risk_tracking(
+                            supabase, str(prev_report_id), user_id
+                        )
+                    except Exception as tracking_exc:
+                        if previous_uses_private_tracking:
+                            raise RuntimeError(
+                                "Could not load previous private risk snapshot"
+                            ) from tracking_exc
+                        logger.warning(
+                            "Could not load legacy tracking for %s: %s",
+                            shop,
+                            tracking_exc,
+                        )
+
+                # Let the helper fall back only for legacy reports.
+                if (
+                    not previous_uses_private_tracking
+                    and not prev_tracking_records
+                ):
+                    prev_tracking_records = None
+
+                prev_risk_ids = _get_high_risk_ids(
+                    prev_report, prev_tracking_records
+                )
 
                 job_id = _create_sync_job(shop=shop, user_id=user_id, sync_type="weekly_auto")
-                _run_sync_pipeline(job_id, shop, access_token, user_id)
+                sync_succeeded = _run_sync_pipeline(
+                    job_id, shop, access_token, user_id
+                )
+                if not sync_succeeded:
+                    skipped += 1
+                    continue
+
                 logger.info("✅ Weekly sync done: %s", shop)
                 synced += 1
 
@@ -477,7 +533,13 @@ async def _run_weekly_sync():
                     continue
 
                 report_id   = new_reports[0]["id"]
-                report_data = new_reports[0].get("report_data", {})
+                report_data = new_reports[0].get("report_data", {}) or {}
+
+                # This report should have its full tracking snapshot in private storage.
+                from app.services.risk_tracking import load_risk_tracking
+                new_tracking_records = load_risk_tracking(
+                    supabase, str(report_id), user_id
+                )
 
                 # Auto Q&A
                 try:
@@ -490,24 +552,29 @@ async def _run_weekly_sync():
                     logger.error("Auto Q&A failed for %s: %s", shop, exc)
 
                 # Smart churn alert — only NEW risks
-                new_risk_ids = _get_high_risk_ids(report_data)
-                truly_new    = new_risk_ids - prev_risk_ids
+                new_risk_ids = _get_high_risk_ids(
+                    report_data, new_tracking_records
+                )
+                truly_new = new_risk_ids - prev_risk_ids
 
                 if truly_new:
                     try:
                         user_resp = supabase.auth.admin.get_user_by_id(user_id)
                         user_obj  = getattr(user_resp, "user", None)
                         if user_obj and user_obj.email:
-                            risky = (report_data.get("customer_segments") or {}).get("risky", []) or []
                             new_risky = [
-                                c for c in risky
-                                if str(c.get("id") or c.get("customer_id", "")) in truly_new
+                                c for c in new_tracking_records
+                                if isinstance(c, dict)
+                                and str(
+                                    c.get("id") or c.get("customer_id", "")
+                                ) in truly_new
                             ]
                             send_churn_alert_email(
                                 to_email=user_obj.email,
                                 shop=shop,
                                 high_risk_customers=new_risky,
                                 churn_risk=float(report_data.get("predicted_churn_risk", 0) or 0),
+                                total_high_risk_count=len(new_risky),
                             )
                     except Exception as exc:
                         logger.error("Smart churn alert failed for %s: %s", shop, exc)

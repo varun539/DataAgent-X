@@ -360,7 +360,7 @@ def weekly_monitor() -> None:
                     currency=currency,
                 )
 
-                send_email(
+                email_result = send_email(
                     to_email=email,
                     subject=(
                         "📈 Weekly Store Intelligence — "
@@ -369,15 +369,31 @@ def weekly_monitor() -> None:
                     html_content=html,
                 )
 
-                logger.info(
-                    "✅ Weekly digest sent → %s "
-                    "(plan=%s, type=%s)",
-                    email,
-                    plan,
-                    report_type,
+                email_id = (
+                    email_result.get("id")
+                    if isinstance(email_result, dict)
+                    else None
                 )
 
-                sent += 1
+                if email_id:
+                    logger.info(
+                        "✅ Weekly digest accepted by Resend → %s "
+                        "(plan=%s, type=%s, email_id=%s)",
+                        email,
+                        plan,
+                        report_type,
+                        email_id,
+                    )
+                    sent += 1
+                else:
+                    logger.error(
+                        "Weekly digest was not accepted by Resend → %s "
+                        "(plan=%s, type=%s)",
+                        email,
+                        plan,
+                        report_type,
+                    )
+                    skipped += 1
 
             except Exception:
                 logger.exception(

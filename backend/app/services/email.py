@@ -38,6 +38,12 @@ def send_email(to_email: str, subject: str, html_content: str) -> dict[str, Any]
             },
             timeout=30,
         )
+        if not resp.ok:
+            logger.error(
+                "Resend rejected email request: status=%s body=%s",
+                resp.status_code,
+                (resp.text or "")[:500],
+            )
         resp.raise_for_status()
         data = resp.json()
         logger.info("Email sent to %s id=%s", to_email, data.get("id"))
@@ -52,15 +58,26 @@ def send_churn_alert_email(
     shop: str,
     high_risk_customers: list,
     churn_risk: float,
+    total_high_risk_count: int | None = None,
 ) -> dict[str, Any]:
     """Send daily churn alert email for Pro users."""
 
     if not high_risk_customers:
         return {}
 
+    # Report the full population when supplied, while listing at most 10.
+    try:
+        displayed_total = (
+            len(high_risk_customers)
+            if total_high_risk_count is None
+            else max(0, int(total_high_risk_count))
+        )
+    except (TypeError, ValueError):
+        displayed_total = len(high_risk_customers)
+
     # Build customer rows
     rows_html = ""
-    for c in high_risk_customers[:5]:
+    for c in high_risk_customers[:10]:
         cid   = c.get("id") or c.get("customer_id", "Unknown")
         score = round((c.get("score") or c.get("churn_risk") or 0) * 100)
         rows_html += f"""
@@ -99,7 +116,7 @@ def send_churn_alert_email(
   <tr><td style="background:rgba(239,68,68,0.08);border:1px solid
     rgba(239,68,68,0.2);border-radius:14px;padding:20px;margin-bottom:16px;">
     <p style="margin:0;font-size:15px;color:#fca5a5;font-weight:700;">
-      {len(high_risk_customers)} customer{'s' if len(high_risk_customers) > 1 else ''}
+      {displayed_total} customer{'s' if displayed_total != 1 else ''}
       flagged at high churn risk today
     </p>
     <p style="margin:6px 0 0;font-size:13px;color:#94a3b8;">

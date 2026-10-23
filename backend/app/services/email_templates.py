@@ -119,7 +119,7 @@ def format_alert_email(alerts: list, churn: list) -> str:
 
     if churn:
         lines.append("\n⚠️ High Churn Risk Customers:")
-        for c in churn[:5]:
+        for c in churn[:10]:
             cid   = c.get("customer_id") or c.get("id", "Unknown")
             risk  = c.get("churn_risk") or c.get("score", 0)
             lines.append(f"  - {cid} ({risk*100:.0f}% risk)")

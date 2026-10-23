@@ -43,6 +43,20 @@ interface ReportMeta {
   ai_summary?: string;
 }
 
+interface DashboardRiskCustomer {
+  id: string;
+  score: number;
+  reason?: string;
+  inactive_days?: number;
+  status?: "new" | "still_at_risk" | "won_back";
+}
+
+interface RiskComparisonTotals {
+  newly_at_risk?: number;
+  still_at_risk?: number;
+  won_back?: number;
+}
+
 interface AnalysisResult {
   session_id?: string;
   ai_summary?: string;
@@ -59,10 +73,18 @@ interface AnalysisResult {
   customer_health_score?: number;
   money_leaks?: Array<{ severity: string; title: string; message: string }>;
   customer_segments?: {
-    risky: Array<{ id: string; score: number; reason: string; inactive_days?: number }>;
+    risky: DashboardRiskCustomer[];
     loyal: Array<{ id: string; total_spend: number; orders: number; vip_score?: number }>;
   };
   feature_importance?: Array<[string, number] | { feature: string; importance: number }>;
+  customers?: {
+    total_high_risk?: number;
+    high_risk_customers?: DashboardRiskCustomer[];
+  };
+  newly_at_risk?: DashboardRiskCustomer[];
+  still_at_risk?: DashboardRiskCustomer[];
+  won_back_customers?: DashboardRiskCustomer[];
+  risk_comparison_totals?: RiskComparisonTotals;
   retention_metrics?: {
     repeat_customer_rate?: number;
     high_risk_customers?: number;
@@ -435,7 +457,12 @@ export default function Dashboard() {
   const healthScore      = Number(selectedReport?.customer_health_score ?? selectedReport?.retention_metrics?.customer_health_score ?? 0);
   const repeatRate       = Number(selectedReport?.repeat_customer_rate  ?? selectedReport?.retention_metrics?.repeat_customer_rate  ?? 0);
   const churnRisk        = Number(selectedReport?.predicted_churn_risk  ?? 0);
-  const riskCount        = selectedReport?.customer_segments?.risky?.length || 0;
+  const riskCount = Number(
+    selectedReport?.customers?.total_high_risk ??
+    selectedReport?.retention_metrics?.high_risk_customers ??
+    selectedReport?.customer_segments?.risky?.length ??
+    0
+  );
   const vipCount         = selectedReport?.customer_segments?.loyal?.length || 0;
   const forecastGrowth   = Number(selectedReport?.forecast_growth ?? 0);
   const forecastConf     = selectedReport?.forecast_confidence ?? "medium";
@@ -2222,7 +2249,17 @@ export default function Dashboard() {
 
               {/* 5. Customer Intelligence */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <CustomerRisk   customers={selectedReport.customer_segments?.risky || []}   wonBack={(selectedReport as any).won_back_customers || []}   newlyAtRisk={(selectedReport as any).newly_at_risk || []}   stillAtRisk={(selectedReport as any).still_at_risk || []} />  
+                <CustomerRisk
+                  customers={selectedReport.customer_segments?.risky || []}
+                  wonBack={selectedReport.won_back_customers || []}
+                  newlyAtRisk={selectedReport.newly_at_risk || []}
+                  stillAtRisk={selectedReport.still_at_risk || []}
+                  totalHighRiskCount={
+                    selectedReport.customers?.total_high_risk ??
+                    selectedReport.retention_metrics?.high_risk_customers
+                  }
+                  comparisonTotals={selectedReport.risk_comparison_totals}
+                />
                 <VipCustomers
                   customers={selectedReport.customer_segments?.loyal || []}
                   plan={userPlan}
