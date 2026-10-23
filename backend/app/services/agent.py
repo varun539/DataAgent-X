@@ -230,6 +230,24 @@ async def _chat_async(
         logger.error("Chat failed: %s", e)
         return _fallback(message) 
 
+
+async def chat_with_data_async(
+    message: str,
+    chat_history: list = None,
+    schema_profile=None,
+    metrics: dict = None,
+    insights: str = None,
+) -> str:
+    """Async entry point for callers already running an event loop."""
+    return await _chat_async(
+        message,
+        chat_history or [],
+        schema_profile,
+        metrics or {},
+        insights or "",
+    )
+
+
 def chat_with_data(
     message: str,
     chat_history: list = None,

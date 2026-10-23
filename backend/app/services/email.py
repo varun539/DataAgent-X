@@ -38,6 +38,12 @@ def send_email(to_email: str, subject: str, html_content: str) -> dict[str, Any]
             },
             timeout=30,
         )
+        if not resp.ok:
+            logger.error(
+                "Resend rejected email request: status=%s body=%s",
+                resp.status_code,
+                (resp.text or "")[:500],
+            )
         resp.raise_for_status()
         data = resp.json()
         logger.info("Email sent to %s id=%s", to_email, data.get("id"))

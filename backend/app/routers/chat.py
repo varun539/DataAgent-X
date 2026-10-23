@@ -1,14 +1,13 @@
-from __future__ import annotations
-
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.auth import get_current_user_id
 from app.routers.billing import check_usage_limit
 from app.services.agent import chat_with_data
+from app.core.rate_limit import limiter
 
 logger = logging.getLogger("dataagentx.chat")
 router = APIRouter()
@@ -20,6 +19,43 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=800)
     context: dict[str, Any] = Field(default_factory=dict)
     history: list[dict[str, str]] = Field(default_factory=list)
+
+    @field_validator("context")
+    @classmethod
+    def validate_context_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        import json
+        if len(json.dumps(value, default=str, separators=(",", ":"))) > 40_000:
+            raise ValueError("Context payload is too large.")
+        return value
+
+    @field_validator("history")
+    @classmethod
+    def validate_history(cls, value: list[dict[str, str]]) -> list[dict[str, str]]:
+        import json
+
+        if len(value) > 12:
+            raise ValueError("Chat history is too long.")
+
+        cleaned: list[dict[str, str]] = []
+        for item in value:
+            role = str(item.get("role", "")).strip()
+            content = str(item.get("content", ""))
+
+            if role not in {"user", "assistant"}:
+                raise ValueError("Invalid chat history role.")
+
+            if len(content) > 2_000:
+                raise ValueError("A chat history message is too long.")
+
+            cleaned.append({
+                "role": role,
+                "content": content,
+            })
+
+        if len(json.dumps(cleaned, separators=(",", ":"))) > 20_000:
+            raise ValueError("Chat history payload is too large.")
+
+        return cleaned
 
 
 class ChatResponse(BaseModel):
@@ -70,7 +106,9 @@ def _require_chat_access(user_id: str) -> dict[str, Any]:
 # ───────── ENDPOINT ─────────
 
 @router.post("/", response_model=ChatResponse)
+@limiter.limit("15/minute")
 def chat(
+    request: Request,
     data: ChatRequest,
     current_user_id: str = Depends(get_current_user_id),
 ):

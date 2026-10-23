@@ -1,4 +1,3 @@
-from __future__ import annotations
 
 import asyncio
 import io
@@ -9,9 +8,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
 from app.core.auth import get_current_user_id
+from app.core.rate_limit import limiter
 from app.routers.billing import check_usage_limit
 
 logger = logging.getLogger("dataagentx.upload")
@@ -19,8 +19,10 @@ router = APIRouter()
 
 MAX_SIZE_BYTES = 50 * 1024 * 1024
 MIN_ROWS = 10
+MAX_ROWS = 250_000
 SAMPLE_SIZE = 2000
 MAX_COLUMNS = 100
+UPLOAD_PROCESS_SEMAPHORE = asyncio.Semaphore(2)
 
 
 # ───────── ACCESS CONTROL ─────────
@@ -280,7 +282,9 @@ async def upload_to_storage(content: bytes, filename: str) -> str:
 # ───────── ENDPOINT ─────────
 
 @router.post("/")
+@limiter.limit("10/minute")
 async def upload_file(
+    request: Request,
     file: UploadFile = File(...),
     current_user_id: str = Depends(get_current_user_id),
 ):
@@ -292,12 +296,26 @@ async def upload_file(
     if not filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="CSV only")
 
-    content = await file.read()
+    # Inspect the spooled upload size without copying the entire file into RAM.
+    try:
+        await file.seek(0)
+        file.file.seek(0, 2)
+        file_size = file.file.tell()
+        await file.seek(0)
+    except Exception:
+        logger.exception(
+            "Failed to inspect upload size for user=%s",
+            current_user_id,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to read uploaded file",
+        )
 
-    if not content:
+    if file_size <= 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    if len(content) > MAX_SIZE_BYTES:
+    if file_size > MAX_SIZE_BYTES:
         raise HTTPException(
             status_code=400,
             detail=(
@@ -306,43 +324,90 @@ async def upload_file(
             ),
         )
 
-    try:
-        df = _read_csv_safe(content)
-    except Exception:
-        logger.exception("CSV parsing failed for user=%s", current_user_id)
-        raise HTTPException(status_code=400, detail="Invalid CSV format")
+    # Prevent several large CSVs from entering pandas simultaneously.
+    async with UPLOAD_PROCESS_SEMAPHORE:
+        try:
+            content = await file.read()
+        except Exception:
+            logger.exception(
+                "Upload read failed for user=%s",
+                current_user_id,
+            )
+            raise HTTPException(
+                status_code=400,
+                detail="Unable to read uploaded file",
+            )
 
-    if df.empty:
-        raise HTTPException(status_code=400, detail="CSV contains no data rows")
+        try:
+            # Parse only one row beyond the maximum so huge-row-count CSVs
+            # cannot create an arbitrarily large dataframe.
+            df = pd.read_csv(
+                io.BytesIO(content),
+                low_memory=False,
+                nrows=MAX_ROWS + 1,
+            )
+        except Exception:
+            logger.exception(
+                "CSV parsing failed for user=%s",
+                current_user_id,
+            )
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid CSV format",
+            )
 
-    if len(df) < MIN_ROWS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Too few rows. Minimum is {MIN_ROWS}.",
-        )
+        if df.empty:
+            raise HTTPException(
+                status_code=400,
+                detail="CSV contains no data rows",
+            )
 
-    # Reject rather than silently truncating columns.
-    if df.shape[1] > MAX_COLUMNS:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Too many columns. Maximum is {MAX_COLUMNS}, "
-                f"but this file contains {df.shape[1]}."
-            ),
-        )
+        if len(df) > MAX_ROWS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Too many rows. Maximum is {MAX_ROWS:,}.",
+            )
 
-    try:
-        file_url = await upload_to_storage(content, filename)
-    except Exception:
-        logger.exception("Storage upload failed for user=%s", current_user_id)
-        raise HTTPException(status_code=500, detail="Failed to store uploaded file")
+        if len(df) < MIN_ROWS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Too few rows. Minimum is {MIN_ROWS}.",
+            )
 
-    try:
-        eda_results = await asyncio.to_thread(_run_eda, df)
-        score, issues = eda_results["score_data"]
-    except Exception:
-        logger.exception("EDA failed for user=%s", current_user_id)
-        raise HTTPException(status_code=500, detail="Failed to analyze uploaded CSV")
+        # Reject rather than silently truncating columns.
+        if df.shape[1] > MAX_COLUMNS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Too many columns. Maximum is {MAX_COLUMNS}, "
+                    f"but this file contains {df.shape[1]}."
+                ),
+            )
+
+        try:
+            file_url = await upload_to_storage(content, filename)
+        except Exception:
+            logger.exception(
+                "Storage upload failed for user=%s",
+                current_user_id,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to store uploaded file",
+            )
+
+        try:
+            eda_results = await asyncio.to_thread(_run_eda, df)
+            score, issues = eda_results["score_data"]
+        except Exception:
+            logger.exception(
+                "EDA failed for user=%s",
+                current_user_id,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to analyze uploaded CSV",
+            )
 
     return {
         "status": "success",
