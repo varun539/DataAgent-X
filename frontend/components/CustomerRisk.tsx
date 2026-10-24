@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Sparkles, TrendingDown } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleMinus, Sparkles, TrendingDown } from "lucide-react";
 
 interface RiskCustomer {
   id: string;
@@ -85,26 +85,26 @@ export default function CustomerRisk({
       {hasComparison ? (
         <div className="space-y-4">
 
-          {/* Won Back Section */}
+          {/* Previously high-risk, not currently flagged section */}
           {visibleWonBack.length > 0 && (
-            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+            <div className="p-4 rounded-xl bg-slate-500/10 border border-slate-500/20">
               <div className="flex items-center gap-2 mb-3">
-                <CheckCircle2 size={14} className="text-emerald-400" />
-                <p className="text-emerald-400 text-xs font-black uppercase tracking-widest">
-                  Won Back! ({wonBackCount})
+                <CircleMinus size={14} className="text-slate-300" />
+                <p className="text-slate-300 text-xs font-black uppercase tracking-widest">
+                  Not Currently Flagged as High Risk ({wonBackCount})
                 </p>
               </div>
               <div className="space-y-2">
                 {visibleWonBack.map((c, i) => (
-                  <div key={i} className="flex items-center justify-between py-2 border-b border-emerald-500/10 last:border-0">
+                  <div key={i} className="flex items-center justify-between py-2 border-b border-white/[0.06] last:border-0">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{c.id}</p>
-                      <p className="text-[10px] text-emerald-600">
-                        Bought again after {c.inactive_days ? `${c.inactive_days} days` : "a long time"} 🎉
+                      <p className="text-[10px] text-slate-400">
+                        Was flagged before; not listed as high-risk in this report
                       </p>
                     </div>
-                    <span className="text-emerald-400 text-xs font-black ml-4 shrink-0">
-                      Back ✓
+                    <span className="text-slate-300 text-xs font-black ml-4 shrink-0">
+                      Not flagged
                     </span>
                   </div>
                 ))}

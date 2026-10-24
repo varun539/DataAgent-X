@@ -7,7 +7,7 @@ Features:
 - Plan feature gating
 PLAN_FEATURES- Usage limits
 - Instant churn alert after upload
-- Report comparison (Won Back / Still At Risk / Newly Flagged)
+- Report comparison (Not Currently Flagged / Still At Risk / Newly Flagged)
 - Identifier type detection (id / email / name)
 """
 
@@ -203,7 +203,7 @@ async def _compare_with_previous(
     Tags customers as:
     - "new"           → newly flagged this week
     - "still_at_risk" → was risky before, still risky
-    - "won_back"      → was risky before, bought again ✅
+    - "won_back"      → legacy key: previously high-risk, absent from the current high-risk set
     """
     try:
         # Get last 2 reports for this user
@@ -305,8 +305,8 @@ async def _compare_with_previous(
             )
             current_risky_with_status.append(tagged)
 
-        # Find won-back customers
-        # Were at-risk before but NOT in new risky list = they bought again!
+        # Find previously high-risk customers absent from the current high-risk set.
+        # Keep the legacy won_back field for backward compatibility.
         won_back_full = [
             {**c, "status": "won_back"}
             for c in prev_risky_full
@@ -334,7 +334,7 @@ async def _compare_with_previous(
         }
 
         logger.info(
-            "Report comparison: %d new risk, %d still risk, %d won back",
+            "Report comparison: %d new risk, %d still risk, %d no longer flagged",
             new_result["risk_comparison_totals"]["newly_at_risk"],
             new_result["risk_comparison_totals"]["still_at_risk"],
             new_result["risk_comparison_totals"]["won_back"],
