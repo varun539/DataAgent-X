@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode } from "react";
+import type { LucideIcon } from "lucide-react";
 
 export default function KPIcard({
   label,
@@ -10,7 +10,15 @@ export default function KPIcard({
   icon: Icon,
   color,
   sublabel,
-}: any) {
+}: {
+  label: string;
+  value: string | number;
+  prefix?: string;
+  suffix?: string;
+  icon: LucideIcon;
+  color: string;
+  sublabel?: string;
+}) {
   return (
     <div className="
       bg-white/[0.03]

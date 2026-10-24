@@ -332,7 +332,7 @@ export default function AffiliatesPage() {
           <div className="max-w-5xl mx-auto rounded-[36px] bg-white/[0.025] border border-white/[0.07] p-8 md:p-12">
             <div className="max-w-3xl">
               <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-purple-500/10 border border-purple-500/20 text-purple-400 text-xs font-black tracking-widest uppercase mb-5">
-                Who we're looking for
+                Who we&apos;re looking for
               </div>
 
               <h2 className="text-3xl md:text-4xl font-black mb-5">
@@ -340,7 +340,7 @@ export default function AffiliatesPage() {
               </h2>
 
               <p className="text-slate-400 leading-relaxed mb-8">
-                We're especially interested in partners who already have
+                We&apos;re especially interested in partners who already have
                 relationships with Shopify, ecommerce, or D2C businesses.
               </p>
 

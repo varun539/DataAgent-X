@@ -7,7 +7,7 @@ import LockedFeature from "@/components/LockedFeature";
 import { supabase } from "@/lib/supabase";
 
 interface AICopilotProps {
-  report: any;
+  report: CopilotReport;
   plan?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
@@ -23,6 +23,53 @@ interface ChatMessage {
 interface QAItem {
   question: string;
   answer: string;
+}
+
+interface ProductBreakdownItem {
+  category?: string;
+  product?: string;
+  total_revenue?: number;
+  orders?: number;
+}
+
+interface SchemaProfileColumn {
+  name?: string;
+  sample_values?: unknown[];
+}
+
+interface CopilotReport {
+  monthly_revenue_forecast?: number;
+  average_order_value?: number;
+  predicted_churn_risk?: number;
+  repeat_customer_rate?: number;
+  customer_health_score?: number;
+  total_revenue?: number;
+  total_orders?: number;
+  total_customers?: number;
+  high_risk_customers?: unknown;
+  revenue?: {
+    currency?: string;
+    product_breakdown?: ProductBreakdownItem[];
+  };
+  feature_importance?: unknown[];
+  product_breakdown?: ProductBreakdownItem[];
+  schema_profile?: SchemaProfileColumn[];
+  pricing_impact?: unknown[];
+  category_impact?: unknown[];
+  overview?: { kpis?: { top_driver?: unknown } };
+  customer_segments?: {
+    loyal?: unknown[];
+    risky?: unknown[];
+    [key: string]: unknown;
+  };
+  money_leaks?: unknown[];
+  forecast?: unknown[];
+  forecast_growth?: number;
+  churn_insights?: unknown[];
+  retention_actions?: unknown[];
+  industry?: string;
+  ai_summary?: string;
+  insights?: unknown[];
 }
 
 const conversationSets = [
@@ -82,7 +129,7 @@ function CopilotUI({
   onQAUpdate,
   onUpgradeClick,
 }: {
-  report: any;
+  report: CopilotReport;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
 }) {
@@ -96,6 +143,7 @@ function CopilotUI({
 
   const bottomRef  = useRef<HTMLDivElement | null>(null);
   const isFirstRef = useRef(true);
+  const onQAUpdateRef = useRef(onQAUpdate);
   const API_BASE = (
     process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
   ).replace(/\/$/, "");
@@ -105,7 +153,13 @@ function CopilotUI({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  useEffect(() => { onQAUpdate?.(savedQA); }, [savedQA]);
+  useEffect(() => {
+    onQAUpdateRef.current = onQAUpdate;
+  }, [onQAUpdate]);
+
+  useEffect(() => {
+    onQAUpdateRef.current?.(savedQA);
+  }, [savedQA]);
 
   const sendMessage = async (prompt?: string) => {
     const finalMessage = prompt || message;
@@ -164,16 +218,16 @@ function CopilotUI({
               growth_drivers:           report?.feature_importance || [],
               product_breakdown:        report?.product_breakdown || report?.revenue?.product_breakdown || [],
               top_category:             report?.product_breakdown?.[0]?.category || "",
-              category_revenue:         (report?.product_breakdown || []).map((p: any) =>
+              category_revenue:         (report?.product_breakdown || []).map((p: ProductBreakdownItem) =>
                 `${p.category}: $${p.total_revenue?.toLocaleString()} (${p.orders} orders)`
               ),
               top_products:      (report?.product_breakdown || []).slice(0, 5),
-              product_revenue:   (report?.product_breakdown || []).map((p: any) =>
+              product_revenue:   (report?.product_breakdown || []).map((p: ProductBreakdownItem) =>
                 `${p.category || p.product}: $${p.total_revenue?.toLocaleString() || 0}`
               ),
               all_products:      (report?.schema_profile || [])
-                .filter((col: any) => col.name === 'product')
-                .map((col: any) => col.sample_values || [])
+                .filter((col: SchemaProfileColumn) => col.name === 'product')
+                .map((col: SchemaProfileColumn) => col.sample_values || [])
                 .flat()
                 .slice(0, 10),
               // ← END
@@ -241,7 +295,7 @@ function CopilotUI({
         savedToReport: false,
         questionText: finalMessage,
       }]);
-    } catch (err) {
+    } catch {
       setMessages(prev => [...prev, {
         role: "assistant",
         content: "Something went wrong while generating insights.",

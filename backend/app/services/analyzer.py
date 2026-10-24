@@ -131,6 +131,89 @@ def _find_revenue_col(df: pd.DataFrame) -> str | None:
 
 
 def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+
+    # Shopify exports can contain multiple line items for a single order.
+    # Preserve the order identifier and unit-price semantics when detectable.
+    lower_to_original = {
+        str(column).strip().lower(): column for column in df.columns
+    }
+    has_shopify_line_items = (
+        "lineitem price" in lower_to_original
+        and "lineitem quantity" in lower_to_original
+        and any(
+            column in lower_to_original
+            for column in ("created at", "email", "financial status")
+        )
+    )
+
+    if has_shopify_line_items:
+        # Continuation rows may inherit fields only from their own order.
+        # Never carry customer details across an order boundary.
+        order_level_fields = {
+            "name", "email", "customer id", "customer_id",
+            "created at", "created_at", "total", "financial status",
+            "financial_status", "fulfillment status",
+            "fulfillment_status", "billing name", "billing_name",
+            "currency", "phone",
+        }
+        order_id_candidates = (
+            "name", "order_id", "order id", "orderid",
+            "order_number", "order number", "transaction_id",
+        )
+        order_identifier_col = next(
+            (
+                lower_to_original[name]
+                for name in order_id_candidates
+                if name in lower_to_original
+            ),
+            None,
+        )
+
+        if order_identifier_col is not None:
+            identifiers = (
+                df[order_identifier_col].astype("string").str.strip()
+            )
+            starts_order = (
+                identifiers.notna() & identifiers.ne("")
+            ).fillna(False)
+            order_groups = starts_order.cumsum()
+            identifiable_group = order_groups.gt(0)
+
+            for normalized_name, original_name in lower_to_original.items():
+                if normalized_name in order_level_fields:
+                    filled = df[original_name].groupby(
+                        order_groups, sort=False
+                    ).ffill()
+                    # Leading rows with no identifiable order stay unchanged.
+                    df[original_name] = df[original_name].where(
+                        ~identifiable_group, filled
+                    )
+
+        rename_before_mapping = {}
+        # Keep Shopify's order total separate from individual line prices.
+        if "total" in lower_to_original and "order_total" not in lower_to_original:
+            rename_before_mapping[lower_to_original["total"]] = "order_total"
+
+        known_order_columns = {
+            "order_id", "order id", "orderid",
+            "order_number", "order number", "transaction_id",
+        }
+        if (
+            "name" in lower_to_original
+            and not any(c in lower_to_original for c in known_order_columns)
+        ):
+            rename_before_mapping[lower_to_original["name"]] = "order_id"
+
+        # Always retain Shopify's unit price separately from order totals.
+        if "product_price" not in df.columns:
+            lineitem_price_col = lower_to_original.get("lineitem price")
+            if lineitem_price_col is not None:
+                rename_before_mapping[lineitem_price_col] = "product_price"
+
+        if rename_before_mapping:
+            df = df.rename(columns=rename_before_mapping)
+
     MAPPINGS = {
         # ADD THIS AS FIRST MAPPING:
         "revenue": [
@@ -185,6 +268,14 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
     already_used = set()
 
     for standard, variations in MAPPINGS.items():
+        # Do not collapse a Shopify order total into per-row revenue.
+        if (
+            standard == "revenue"
+            and has_shopify_line_items
+            and "order_total" in df.columns
+        ):
+            continue
+
         if standard in df.columns:
             continue
 
@@ -207,6 +298,18 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
         df = df.rename(columns=rename_map)
         logger.info("Normalized columns: %s", rename_map)
 
+    # If no order total exists, calculate merchandise revenue from line items.
+    if (
+        has_shopify_line_items
+        and "order_total" not in df.columns
+        and "product_price" in df.columns
+        and "quantity" in df.columns
+        and "revenue" not in df.columns
+    ):
+        unit_price = pd.to_numeric(df["product_price"], errors="coerce")
+        quantity = pd.to_numeric(df["quantity"], errors="coerce")
+        df["revenue"] = unit_price * quantity
+
     return df
 
 def _detect_currency(df: pd.DataFrame) -> str:
@@ -227,15 +330,315 @@ def _detect_currency(df: pd.DataFrame) -> str:
 
 
 def _compute_repeat_rate(df: pd.DataFrame) -> float:
-    """Always compute from original snapshot — never from mutated df."""
+    """Estimate repeat buying without treating known line items as orders."""
     if "customer_id" not in df.columns:
         return 0.0
-    counts = df.groupby("customer_id").size()
-    total  = len(counts)
-    if total == 0:
+
+    customers = df.loc[df["customer_id"].notna()].copy()
+    if customers.empty:
         return 0.0
-    repeat = int((counts > 1).sum())
-    return round((repeat / total) * 100, 1)
+
+    row_counts = customers.groupby("customer_id").size()
+
+    if "order_id" in customers.columns:
+        order_ids = customers["order_id"].astype("string").str.strip()
+        valid_ids = order_ids.notna() & order_ids.ne("")
+        counts = (
+            customers.loc[valid_ids, ["customer_id"]]
+            .assign(_order_id=order_ids.loc[valid_ids])
+            .groupby("customer_id")["_order_id"]
+            .nunique()
+        )
+        # Missing order IDs are not evidence of additional orders.
+        counts = counts.reindex(row_counts.index).fillna(1)
+    elif {"product_price", "quantity"}.issubset(customers.columns):
+        # Without order IDs, line-item rows cannot establish repeat buying.
+        return 0.0
+    else:
+        counts = row_counts
+
+    return round(float((counts > 1).sum() / len(counts) * 100), 1)
+
+
+def _has_reliable_repeat_rate_data(df: pd.DataFrame) -> bool:
+    """Check whether the dataset supports a defensible repeat-rate warning."""
+    if "customer_id" not in df.columns:
+        return False
+
+    customers = df.loc[df["customer_id"].notna()]
+    if customers.empty:
+        return False
+
+    if "order_id" in customers.columns:
+        order_ids = customers["order_id"].astype("string").str.strip()
+        return bool((order_ids.notna() & order_ids.ne("")).all())
+
+    return not {"product_price", "quantity"}.issubset(customers.columns)
+
+
+def _order_level_metrics(
+    df: pd.DataFrame,
+    rev_col: str | None,
+) -> pd.DataFrame:
+    """
+    Prepare order-level revenue for KPIs and forecasting.
+
+    Repeated Shopify order totals are counted once per order. When order
+    totals are unavailable but unit prices and quantities exist, line-item
+    revenue is calculated and summed within each identifiable order.
+    Data without reliable order IDs is not guessed into distinct orders.
+    """
+    empty = df.iloc[0:0].copy()
+    empty["_metric_revenue"] = pd.Series(dtype=float, index=empty.index)
+
+    if not rev_col or rev_col not in df.columns:
+        return empty
+
+    work = df.copy()
+    has_line_items = {"product_price", "quantity"}.issubset(work.columns)
+
+    if has_line_items and "order_total" in work.columns:
+        work["_metric_revenue"] = pd.to_numeric(
+            work["order_total"], errors="coerce"
+        )
+        revenue_aggregation = "first"
+    elif has_line_items:
+        price = pd.to_numeric(work["product_price"], errors="coerce")
+        quantity = pd.to_numeric(work["quantity"], errors="coerce")
+        work["_metric_revenue"] = price * quantity
+        revenue_aggregation = "sum"
+    elif rev_col == "order_total":
+        work["_metric_revenue"] = pd.to_numeric(
+            work[rev_col], errors="coerce"
+        )
+        revenue_aggregation = "first"
+    else:
+        work["_metric_revenue"] = pd.to_numeric(
+            work[rev_col], errors="coerce"
+        )
+        revenue_aggregation = "sum"
+
+    if "order_id" not in work.columns:
+        if has_line_items or rev_col == "order_total":
+            return empty
+        return work
+
+    order_ids = work["order_id"].astype("string").str.strip()
+    valid_ids = (order_ids.notna() & order_ids.ne("")).fillna(False)
+    # Do not silently calculate whole-dataset metrics from only identified rows.
+    if not bool(valid_ids.all()):
+        return empty
+    work = work.loc[valid_ids].copy()
+
+    if work.empty:
+        return empty
+
+    work["_order_id"] = order_ids.loc[valid_ids]
+
+    group_columns = (
+        ["customer_id", "_order_id"]
+        if "customer_id" in work.columns
+        else ["_order_id"]
+    )
+
+    aggregations = {
+        column: "first"
+        for column in work.columns
+        if column not in {
+            *group_columns, "order_id", "_order_id", "_metric_revenue"
+        }
+    }
+    aggregations["_metric_revenue"] = revenue_aggregation
+
+    orders = (
+        work.groupby(group_columns, sort=False, dropna=False)
+        .agg(aggregations)
+        .reset_index()
+        .rename(columns={"_order_id": "order_id"})
+    )
+    return orders
+
+
+
+def _customer_order_summary(
+    df: pd.DataFrame,
+    rev_col: str | None,
+) -> pd.DataFrame:
+    """Summarize spend and identifiable order counts by known customer."""
+    columns = ["customer_id", "total_spend", "orders"]
+    order_df = _order_level_metrics(df, rev_col)
+    if order_df.empty or "customer_id" not in order_df.columns:
+        return pd.DataFrame(columns=columns)
+
+    order_df = order_df.dropna(subset=["customer_id"])
+    if order_df.empty:
+        return pd.DataFrame(columns=columns)
+
+    grouped = order_df.groupby("customer_id", sort=False)
+    spend = grouped["_metric_revenue"].sum(min_count=1)
+    complete = grouped["_metric_revenue"].apply(
+        lambda values: values.notna().all()
+    )
+    spend = spend.where(complete)
+
+    count_col = "order_id" if "order_id" in order_df.columns else "_metric_revenue"
+    order_counts = grouped[count_col].count()
+
+    return pd.DataFrame({
+        "customer_id": spend.index,
+        "total_spend": spend.to_numpy(),
+        "orders": order_counts.reindex(spend.index).to_numpy(),
+    })[columns]
+
+
+
+def _eligible_vip_summary(customer_summary: pd.DataFrame) -> pd.DataFrame:
+    """Rank only customers whose spending and order counts are known."""
+    columns = ["customer_id", "total_spend", "orders"]
+    if customer_summary.empty or not set(columns).issubset(customer_summary.columns):
+        return pd.DataFrame(columns=[*columns, "vip_score"])
+
+    eligible = customer_summary[columns].copy()
+    eligible["total_spend"] = pd.to_numeric(
+        eligible["total_spend"], errors="coerce"
+    )
+    eligible["orders"] = pd.to_numeric(eligible["orders"], errors="coerce")
+    eligible = eligible.dropna(subset=columns)
+    eligible["vip_score"] = (
+        eligible["total_spend"] * 0.7 + eligible["orders"] * 0.3
+    )
+    return eligible.sort_values("vip_score", ascending=False).head(10)
+
+
+def _revenue_concentration_pct(
+    customer_summary: pd.DataFrame,
+) -> float | None:
+    """Return concentration only when every supplied customer spend is known."""
+    if customer_summary.empty or "total_spend" not in customer_summary.columns:
+        return None
+
+    spend = pd.to_numeric(customer_summary["total_spend"], errors="coerce")
+    if spend.isna().any() or not np.isfinite(spend.to_numpy(dtype=float)).all():
+        return None
+
+    total = float(spend.sum())
+    if total <= 0:
+        return None
+
+    return round(float(spend.nlargest(3).sum() / total * 100), 1)
+
+
+def _build_product_breakdown(
+    df: pd.DataFrame,
+    product_col: str,
+    rev_col: str | None,
+) -> list[dict]:
+    """Build product revenue from line-item amounts when those are available."""
+    if product_col not in df.columns or not rev_col or rev_col not in df.columns:
+        return []
+
+    # Partial identifiers would produce a misleading partial product breakdown.
+    if "order_id" in df.columns:
+        order_ids = df["order_id"].astype("string").str.strip()
+        valid_ids = (order_ids.notna() & order_ids.ne("")).fillna(False)
+        if not bool(valid_ids.all()):
+            return []
+
+    work = pd.DataFrame({product_col: df[product_col]})
+    has_line_items = {"product_price", "quantity"}.issubset(df.columns)
+
+    if has_line_items:
+        # Without order IDs the order count cannot be reported reliably.
+        if "order_id" not in df.columns:
+            return []
+        order_ids = df["order_id"].astype("string").str.strip()
+        valid_ids = order_ids.notna() & order_ids.ne("")
+        if "customer_id" in df.columns:
+            work["_order_key"] = pd.Series(
+                list(zip(df["customer_id"], order_ids)), index=df.index
+            )
+        else:
+            work["_order_key"] = order_ids
+        work["_product_revenue"] = (
+            pd.to_numeric(df["product_price"], errors="coerce")
+            * pd.to_numeric(df["quantity"], errors="coerce")
+        )
+        work = work.loc[valid_ids & work[product_col].notna()].copy()
+
+    elif rev_col == "order_total":
+        # A repeated order total cannot be assigned to multiple products.
+        if "order_id" not in df.columns:
+            return []
+        order_ids = df["order_id"].astype("string").str.strip()
+        valid_ids = order_ids.notna() & order_ids.ne("")
+        if "customer_id" in df.columns:
+            order_keys = pd.Series(
+                list(zip(df["customer_id"], order_ids)), index=df.index
+            )
+        else:
+            order_keys = order_ids
+        valid_order_keys = order_keys.loc[valid_ids]
+        if valid_order_keys.duplicated(keep=False).any():
+            return []
+        work["_order_key"] = order_keys
+        work["_product_revenue"] = pd.to_numeric(
+            df[rev_col], errors="coerce"
+        )
+        work = work.loc[valid_ids & work[product_col].notna()].copy()
+
+    else:
+        work["_product_revenue"] = pd.to_numeric(
+            df[rev_col], errors="coerce"
+        )
+        work = work.loc[work[product_col].notna()].copy()
+        if "order_id" in df.columns:
+            order_ids = df["order_id"].astype("string").str.strip()
+            valid_ids = order_ids.notna() & order_ids.ne("")
+            if "customer_id" in df.columns:
+                order_keys = pd.Series(
+                    list(zip(df["customer_id"], order_ids)), index=df.index
+                )
+            else:
+                order_keys = order_ids
+            work["_order_key"] = order_keys
+            work = work.loc[valid_ids.loc[work.index]]
+
+    if work.empty:
+        return []
+
+    if "_order_key" in work.columns:
+        summary = (
+            work.groupby(product_col)
+            .agg(
+                total_revenue=("_product_revenue", "sum"),
+                orders=("_order_key", "nunique"),
+            )
+            .reset_index()
+        )
+    else:
+        summary = (
+            work.groupby(product_col)
+            .agg(
+                total_revenue=("_product_revenue", "sum"),
+                orders=("_product_revenue", "count"),
+            )
+            .reset_index()
+        )
+
+    summary["avg_order"] = (
+        summary["total_revenue"] / summary["orders"].replace(0, float("nan"))
+    ).fillna(0.0)
+    summary = summary.sort_values("total_revenue", ascending=False)
+
+    return [
+        {
+            "category": str(row[product_col]),
+            "total_revenue": round(float(row["total_revenue"]), 2),
+            "orders": int(row["orders"]),
+            "avg_order": round(float(row["avg_order"]), 2),
+        }
+        for _, row in summary.iterrows()
+    ]
 
 
 def _prophet_forecast(df_snap: pd.DataFrame, rev_col: str, report_id: str):
@@ -247,17 +650,23 @@ def _prophet_forecast(df_snap: pd.DataFrame, rev_col: str, report_id: str):
         from sklearn.linear_model import ElasticNet
         from sklearn.preprocessing import StandardScaler
 
-        date_col = next((c for c in df_snap.columns if "date" in c.lower()), None)
-        if date_col is None or rev_col not in df_snap.columns:
+        order_df = _order_level_metrics(df_snap, rev_col)
+        date_col = next(
+            (c for c in order_df.columns if "date" in c.lower()),
+            None,
+        )
+        if order_df.empty or date_col is None:
             return [], [], [], [], 0.0, "medium"
 
-        df_ts = df_snap.copy()
-        df_ts[date_col] = pd.to_datetime(df_ts[date_col], errors="coerce", dayfirst=True)
+        df_ts = order_df.copy()
+        df_ts[date_col] = pd.to_datetime(
+            df_ts[date_col], errors="coerce", dayfirst=True
+        )
         df_ts = df_ts.dropna(subset=[date_col])
 
-        # Daily revenue
+        # Daily revenue based on identifiable orders.
         daily = (
-            df_ts.groupby(date_col)[rev_col].sum()
+            df_ts.groupby(date_col)["_metric_revenue"].sum()
             .reset_index()
             .sort_values(date_col)
         )
@@ -272,7 +681,7 @@ def _prophet_forecast(df_snap: pd.DataFrame, rev_col: str, report_id: str):
         daily["month"]   = daily[date_col].dt.month
 
         X = daily[["t", "dow", "dom", "month"]].values
-        y = daily[rev_col].values
+        y = daily["_metric_revenue"].values
 
         # Scale
         scaler_X = StandardScaler()
@@ -341,7 +750,6 @@ async def analyze_dataframe(
     # ── Snapshot original before ANY mutation ──
     df_raw  = _normalize_columns(df_raw)
     orig_df = df_raw.copy()
-    logger.warning("DEBUG: orig_df columns = %s", list(orig_df.columns))
     try:
         # ── 1. Validation ─────────────────────────
         if len(df_raw) < MIN_ROWS:
@@ -428,10 +836,14 @@ async def analyze_dataframe(
         monthly_revenue_forecast = round(weekly_total * (30 / 7), 2) if weekly_total > 0 else 0.0
 
         avg_order_value = 0.0
-        if rev_col and rev_col in orig_df.columns:
-            rev_series = orig_df[rev_col].dropna()
+        order_metrics = _order_level_metrics(orig_df, rev_col)
+        if not order_metrics.empty:
+            rev_series = pd.to_numeric(
+                order_metrics["_metric_revenue"], errors="coerce"
+            ).dropna()
             rev_series = rev_series[rev_series > 0]
-            avg_order_value = round(float(rev_series.mean()), 2) if len(rev_series) > 0 else 0.0
+            if not rev_series.empty:
+                avg_order_value = round(float(rev_series.mean()), 2)
      # ── 10. Customer intelligence ─────────────
         high_risk_customers: list[dict] = []
         high_risk_customer_tracking: list[dict] = []
@@ -454,58 +866,36 @@ async def analyze_dataframe(
 
         if product_col and rev_col:
             try:
-                cat_rev = (
-                    orig_df.groupby(product_col)[rev_col]
-                    .agg(["sum", "count", "mean"])
-                    .reset_index()
-                    .rename(columns={
-                        product_col: "product_category",
-                        "sum":       "total_revenue",
-                        "count":     "orders",
-                        "mean":      "avg_order",
-                    })
-                    .sort_values("total_revenue", ascending=False)
+                product_breakdown = _build_product_breakdown(
+                    orig_df, product_col, rev_col
                 )
-                for _, row in cat_rev.iterrows():
-                    product_breakdown.append({
-                        "category":      str(row["product_category"]),
-                        "total_revenue": round(float(row["total_revenue"]), 2),
-                        "orders":        int(row["orders"]),
-                        "avg_order":     round(float(row["avg_order"]), 2),
-                    })
                 logger.info(
                     "[%s] Product breakdown: %d categories",
                     report_id, len(product_breakdown)
                 )
             except Exception as e:
                 logger.warning("Product breakdown failed: %s", e)
-        logger.warning("DEBUG: has_customer=%s has_date=%s rev_col=%s", has_customer, has_date, rev_col)
         if has_customer and has_date:
             try:
-                # VIP — only when real revenue exists
+                # VIP — use deduplicated order-level spending.
                 if rev_col and rev_col in orig_df.columns:
-                    vips = (
-                        orig_df.groupby("customer_id")
-                        .agg(
-                            total_spend=(rev_col, "sum"),
-                            orders=("customer_id", "count")
-                        )
-                        .reset_index()
-                        .assign(
-                            vip_score=lambda x: x["total_spend"] * 0.7 + x["orders"] * 0.3
-                        )
-                        .sort_values("vip_score", ascending=False)
-                        .head(10)
-                    )
+                    vip_summary = _customer_order_summary(orig_df, rev_col)
+                    vips = _eligible_vip_summary(vip_summary)
+
                     for _, row in vips.iterrows():
+                        value = str(row["customer_id"])
                         customer_segments["loyal"].append({
-                            "id":          str(int(row["customer_id"])) if str(row["customer_id"]).replace(".0","").isdigit() else str(row["customer_id"]),
+                            "id": (
+                                str(int(value))
+                                if value.replace(".0", "").isdigit()
+                                else value
+                            ),
                             "total_spend": float(row["total_spend"]),
-                            "orders":      int(row["orders"]),
-                            "vip_score":   float(row.get("vip_score", 0)),
+                            "orders": int(row["orders"]),
+                            "vip_score": float(row["vip_score"]),
                         })
-                        logger.warning("DEBUG: VIP loop ran, loyal count = %d", len(customer_segments["loyal"])) 
-               # Churn model
+
+                # Churn model
                 customer_df = build_customer_features(orig_df)
                 if customer_df.empty:
                     raise ValueError("Empty customer features")
@@ -556,10 +946,23 @@ async def analyze_dataframe(
                     logger.warning("[%s] Rule-based churn fallback", report_id)
                     rec_max  = max(customer_df["recency"].quantile(0.95), 1)
                     freq_max = max(customer_df["frequency"].max(), 1)
-                    mon_max  = max(customer_df["monetary"].max(), 1) if "monetary" in customer_df.columns else 1
+                    known_monetary = (
+                        customer_df["monetary"].dropna()
+                        if "monetary" in customer_df.columns
+                        else pd.Series(dtype=float)
+                    )
+                    mon_max = max(
+                        float(known_monetary.max()) if not known_monetary.empty else 0.0,
+                        1.0,
+                    )
                     r_score  = (customer_df["recency"] / rec_max).clip(0, 1)
                     f_score  = 1 - (customer_df["frequency"] / freq_max)
-                    m_score  = 1 - (customer_df["monetary"] / mon_max) if "monetary" in customer_df.columns else 0
+                    m_score = (
+                        1 - (
+                            customer_df["monetary"].fillna(mon_max * 0.5) / mon_max
+                        )
+                        if "monetary" in customer_df.columns else 0
+                    )
                     customer_df["churn_risk"] = (r_score * 0.5 + f_score * 0.3 + m_score * 0.2).clip(0, 0.95)
 
                 high_risk = customer_df[customer_df["churn_risk"] > 0.65].copy()
@@ -625,7 +1028,7 @@ async def analyze_dataframe(
         # ── 12. Money leaks ───────────────────────
         money_leaks: list[dict] = []
 
-        if repeat_rate < 25:
+        if _has_reliable_repeat_rate_data(orig_df) and repeat_rate < 25:
             money_leaks.append({
                 "severity": "high",
                 "title":    "Weak Repeat Purchases",
@@ -634,33 +1037,39 @@ async def analyze_dataframe(
 
         if has_customer and rev_col and rev_col in orig_df.columns:
             try:
-                crev = orig_df.groupby("customer_id")[rev_col].sum().sort_values(ascending=False)
-                if crev.sum() > 0:
-                    top3 = round((crev.head(3).sum() / crev.sum()) * 100, 1)
-                    if top3 > 40:
-                        money_leaks.append({
-                            "severity": "medium",
-                            "title":    "Revenue Concentration Risk",
-                            "message":  f"Top 3 customers drive {top3}% of revenue — high dependency risk.",
-                        })
-            except Exception:
-                pass
+                customer_summary = _customer_order_summary(orig_df, rev_col)
+                if (
+                    not customer_summary.empty
+                    and customer_summary["total_spend"].notna().all()
+                    and orig_df["customer_id"].notna().all()
+                ):
+                    top3 = _revenue_concentration_pct(customer_summary)
+                    if top3 is not None and top3 > 40:
+                            money_leaks.append({
+                                "severity": "medium",
+                                "title": "Revenue Concentration Risk",
+                                "message": (
+                                    f"Top 3 customers account for {top3}% of "
+                                    "identified customer revenue. Review "
+                                    "potential dependency risk."
+                                ),
+                            })
+            except Exception as exc:
+                logger.warning(
+                    "[%s] Revenue concentration calculation failed: %s",
+                    report_id, exc,
+                )
 
         feature_imp = _safe_fi(get_feature_importance(model, X))
-        for name, val in _feature_pairs(feature_imp):
-            if "discount" in str(name).lower() and val > 0.25:
-                money_leaks.append({
-                    "severity": "medium",
-                    "title":    "Discount Dependency",
-                    "message":  f"'{name}' drives {val*100:.1f}% of revenue — discount reliance is high.",
-                })
-                break  # one discount warning is enough
 
         if not money_leaks:
             money_leaks.append({
                 "severity": "low",
-                "title":    "No Critical Revenue Leaks",
-                "message":  "Customer retention and revenue concentration appear stable.",
+                "title":    "No Rule-Triggered Leaks",
+                "message":  (
+                    "No configured leak rule was triggered. "
+                    "This does not establish that revenue or retention is stable."
+                ),
             })
 
         # ── 13. Insights / AI ─────────────────────

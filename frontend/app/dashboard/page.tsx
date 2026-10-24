@@ -13,7 +13,6 @@ import ReportsSidebar from "@/components/ReportsSidebar";
 import MoneyLeaks from "@/components/MoneyLeaks";
 import CustomerRisk from "@/components/CustomerRisk";
 import ForecastChart from "@/components/ForecastChart";
-import KPIcard from "@/components/KPIcard";
 import DownloadReport from "@/components/DownloadReport";
 import UpgradeModal from "@/components/UpgradeModal";
 
@@ -21,8 +20,10 @@ import {
   AlertTriangle, ChevronRight, Download, Loader2,
   Play, RefreshCw, Store, TrendingUp, UploadCloud,
   Zap, Users, Shield, Activity, LogOut, Lock,
+  type LucideIcon,
 } from "lucide-react";
 
+import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 
 
@@ -57,7 +58,55 @@ interface RiskComparisonTotals {
   won_back?: number;
 }
 
+function getUnknownErrorStatus(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null || !("status" in error)) {
+    return undefined;
+  }
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : undefined;
+}
+
+function getUnknownErrorName(error: unknown): string {
+  if (typeof error !== "object" || error === null || !("name" in error)) {
+    return "";
+  }
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : "";
+}
+
+function getUnknownErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error !== "object" || error === null || !("message" in error)) {
+    return "";
+  }
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" ? message : "";
+}
+
+
+interface UsageResponse {
+  plan?: string | null;
+  product_locked?: boolean;
+  trial_expired?: boolean;
+  trial?: boolean;
+  trial_ends_at?: string | null;
+  server_now?: string | null;
+  trial_days_left?: number | string | null;
+  plan_features?: Record<string, boolean>;
+}
+
 interface AnalysisResult {
+  id?: string;
+  currency?: string;
+  revenue?: {
+    currency?: string;
+    product_breakdown?: Array<{
+      category?: string;
+      product?: string;
+      total_revenue?: number;
+      orders?: number;
+    }>;
+  };
   session_id?: string;
   ai_summary?: string;
   forecast?: number[];
@@ -91,7 +140,7 @@ interface AnalysisResult {
     vip_customers?: number;
     customer_health_score?: number;
   };
-  metrics?: any;
+  metrics?: Record<string, unknown> | null;
 }
 // ─────────────────────────────────────────────
 // DESIGN ATOMS
@@ -171,7 +220,7 @@ function DashboardSkeleton() {
 // ─────────────────────────────────────────────
 function KpiCard({ label, value, prefix = "", suffix = "", icon: Icon, accentColor, sublabel, trend }: {
   label: string; value: string | number;
-  prefix?: string; suffix?: string; icon: any;
+  prefix?: string; suffix?: string; icon: LucideIcon;
   accentColor: string; sublabel?: string; trend?: "up" | "down" | "neutral";
 }) {
   const trendColor = trend === "up" ? "text-emerald-400" : trend === "down" ? "text-red-400" : "text-slate-500";
@@ -424,9 +473,8 @@ export default function Dashboard() {
   const upgraded      = searchParams.get("upgraded") === "true";
   const upgradedPlan  = searchParams.get("plan") || "";
   
-  const [userEmail, setUserEmail] = useState("");
   const [checkingSession, setCheckingSession] = useState(true);
-  const [user,             setUser]            = useState<any>(null);
+  const [user,             setUser]            = useState<User | null>(null);
   const [reports,          setReports]         = useState<ReportMeta[]>([]);
   const [reportsLoading,   setReportsLoading]  = useState(true);
   const [reportsError,     setReportsError]    = useState("");
@@ -445,7 +493,6 @@ export default function Dashboard() {
   const [shopDomain,       setShopDomain]      = useState("");
   const [stores,           setStores]          = useState<Array<{ shop: string; last_sync_at: string | null }>>([]);
   const [analyzing,        setAnalyzing]       = useState(false);
-  const [jobId,            setJobId]           = useState("");
 
   const API_BASE = (
     process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
@@ -469,8 +516,7 @@ export default function Dashboard() {
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
-  const [planFeatures, setPlanFeatures] = useState<Record<string, boolean>>({});
-  const currency = (selectedReport as any)?.revenue?.currency || (selectedReport as any)?.currency || "$"
+  const currency = selectedReport?.revenue?.currency || selectedReport?.currency || "$";
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
   const [trialEndsAt, setTrialEndsAt] = useState<string | null>(null);
@@ -478,6 +524,12 @@ export default function Dashboard() {
   const [trialCountdown, setTrialCountdown] = useState<string | null>(null);
   const [trialExpired, setTrialExpired] = useState(false);
   const trialExpiryRefreshRef = useRef(false);
+  const loadUsageRef = useRef<(uid: string) => Promise<void>>(
+    async () => {}
+  );
+  const loadDashboardRef = useRef<(uid: string) => Promise<void>>(
+    async () => {}
+  );
 
   // Product access is granted only to a verified paid plan or an active trial
   // normalized by applyUsage(). Unknown/stale plan values remain locked.
@@ -678,11 +730,11 @@ export default function Dashboard() {
         setReportsError("");
         setReportsLoading(false);
         return;
-      } catch (err: any) {
+      } catch (err: unknown) {
         lastError = err;
 
         if (
-          err?.status === 401 &&
+          getUnknownErrorStatus(err) === 401 &&
           requestId === reportsRequestIdRef.current
         ) {
           accessLockedRef.current = true;
@@ -703,7 +755,7 @@ export default function Dashboard() {
         }
 
         if (
-          err?.status === 403 &&
+          getUnknownErrorStatus(err) === 403 &&
           requestId === reportsRequestIdRef.current &&
           /trial.*ended|trial_expired|product_locked|choose a paid plan/i.test(
             err instanceof Error ? err.message : ""
@@ -766,7 +818,7 @@ export default function Dashboard() {
     setReportsLoading(false);
   };
 
-  const _fetchUsage = async (uid: string, signal?: AbortSignal) => {
+  const _fetchUsage = async (uid: string, signal?: AbortSignal): Promise<UsageResponse> => {
     const headers = await getAuthHeaders();
 
     const res = await fetch(`${API_BASE}/analyze/usage/${uid}`, {
@@ -790,7 +842,7 @@ export default function Dashboard() {
     return res.json();
   };
 
-  const applyUsage = (u: any) => {
+  const applyUsage = (u: UsageResponse) => {
     // Product access and analysis quota are separate concepts.
     // `can_analyze` must NEVER be used as the global product lock because
     // a paid Starter/Pro user can exhaust analysis quota while retaining
@@ -850,7 +902,6 @@ export default function Dashboard() {
     setUsageLoaded(true);
     setUsageError("");
     setUserPlan(effectivePlan);
-    setPlanFeatures(u?.plan_features || {});
     setTrialExpired(productLocked);
 
     if (activeTrial) {
@@ -939,7 +990,7 @@ export default function Dashboard() {
     const retryDelays = [0, 1000, 2000, 3000, 4000, 5000];
 
     try {
-      let lastUsage: any = null;
+      let lastUsage: UsageResponse | null = null;
 
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         if (attempt > 0) {
@@ -977,14 +1028,14 @@ export default function Dashboard() {
             router.replace("/dashboard", { scroll: false });
             return;
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           console.warn(`Usage load attempt ${attempt + 1} failed:`, err);
 
           const authFailed =
             /Authentication session expired/i.test(
               err instanceof Error ? err.message : ""
             ) ||
-            err?.status === 401;
+            getUnknownErrorStatus(err) === 401;
 
           if (authFailed) {
             accessLockedRef.current = true;
@@ -1198,7 +1249,6 @@ export default function Dashboard() {
         setUserPlan(current.plan);
       }
       if (current?.plan_features) {
-        setPlanFeatures(current.plan_features);
       }
 
       const prev = listForComparison[currentIndex + 1];
@@ -1218,13 +1268,13 @@ export default function Dashboard() {
       } else {
         setComparisonReport(null);
       }
-    } catch (err: any) {
-      if (err?.name === "AbortError" && requestId === openReportRequestIdRef.current) {
+    } catch (err: unknown) {
+      if (getUnknownErrorName(err) === "AbortError" && requestId === openReportRequestIdRef.current) {
         setReportOpenError("Opening this report timed out. Please try again.");
       } else if (requestId === openReportRequestIdRef.current) {
         const message =
           err instanceof Error ? err.message : "Unable to open this report";
-        const status = err?.status;
+        const status = getUnknownErrorStatus(err);
 
         if (status === 401 || /Authentication session expired/i.test(message)) {
           accessLockedRef.current = true;
@@ -1340,10 +1390,10 @@ export default function Dashboard() {
           headers,
         });
         window.clearTimeout(timeout);
-      } catch (err: any) {
+      } catch (err: unknown) {
         window.clearTimeout(timeout);
 
-        if (err?.name === "AbortError") {
+        if (getUnknownErrorName(err) === "AbortError") {
           await loadDashboard(userId);
           setFile(null);
           setNewAnalysisMode(false);
@@ -1424,10 +1474,10 @@ export default function Dashboard() {
       setFile(null);
       setNewAnalysisMode(false);
       await loadDashboard(userId);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       alert(
-        `Analysis failed: ${err.message}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`
+        `Analysis failed: ${getUnknownErrorMessage(err) || "Unknown error"}\n\nMake sure your CSV has customer_id, order_date, revenue columns.`
       );
     } finally {
       setAnalyzing(false);
@@ -1470,7 +1520,6 @@ export default function Dashboard() {
       const data = await res.json();
       const syncJobId = data.job_id || data.jobId;
       if (!syncJobId) throw new Error("Missing job id");
-      setJobId(syncJobId);
       setSyncMessage("Analyzing your store...");
       let done = false;
       while (!done) {
@@ -1480,35 +1529,16 @@ export default function Dashboard() {
         else await new Promise(r => setTimeout(r, 3000));
       }
       setSyncMessage("Sync complete ✓");
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
       setSyncMessage(
-        err?.status === 401 || /Authentication session expired/i.test(err?.message || "")
+        getUnknownErrorStatus(err) === 401 || /Authentication session expired/i.test(getUnknownErrorMessage(err))
           ? "Your login session has expired. Please log in again."
           : "Sync failed"
       );
     } finally {
       setSyncing(false);
       setTimeout(() => setSyncMessage(""), 2500);
-    }
-  };
-
-  const disconnectStore = async (shop: string) => {
-    if (!confirm(`Disconnect ${shop}?`)) return;
-    try {
-      const headers = await getAuthHeaders({
-        "Content-Type": "application/json",
-      });
-
-      const res = await fetch(`${API_BASE}/shopify/disconnect`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ shop }),
-      });
-      if (!res.ok) throw new Error("Disconnect failed");
-      setStores(prev => prev.filter(s => s.shop !== shop));
-    } catch (err) {
-      alert("Failed to disconnect store");
     }
   };
 
@@ -1528,8 +1558,8 @@ export default function Dashboard() {
   };
 
 
-  // Expiry is authoritative in the UI. Once the trial ends, invalidate
-  // report requests and clear anything that may already be rendered.
+  // Expiry is authoritative in the UI. Lock access and cancel requests
+  // immediately; defer visual state resets to avoid effect-time cascading renders.
   useEffect(() => {
     if (!trialExpired) return;
 
@@ -1540,37 +1570,45 @@ export default function Dashboard() {
     reportsAbortRef.current?.abort();
     openReportAbortRef.current?.abort();
 
-    setSelectedReport(null);
-    setComparisonReport(null);
-    setReports([]);
-    setReportsLoading(false);
-    setReportsError("");
-    setReportOpenError("");
-    setNewAnalysisMode(false);
-    setFile(null);
-    setAnalyzing(false);
-    setSyncing(false);
-    setSyncMessage("");
-    setShowUpgrade(true);
-
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
+
+    const resetTimer = window.setTimeout(() => {
+      setSelectedReport(null);
+      setComparisonReport(null);
+      setReports([]);
+      setReportsLoading(false);
+      setReportsError("");
+      setReportOpenError("");
+      setNewAnalysisMode(false);
+      setFile(null);
+      setAnalyzing(false);
+      setSyncing(false);
+      setSyncMessage("");
+      setShowUpgrade(true);
+    }, 0);
+
+    return () => window.clearTimeout(resetTimer);
   }, [trialExpired]);
+
+  useEffect(() => {
+    loadUsageRef.current = loadUsage;
+  });
 
   // Live trial countdown. The backend remains authoritative for access;
   // this timer is display-only and re-checks the backend at the exact end.
   useEffect(() => {
     if (!trialEndsAt || trialExpired || userPlan !== "pro") {
-      setTrialCountdown(null);
-      return;
+      const resetTimer = window.setTimeout(() => setTrialCountdown(null), 0);
+      return () => window.clearTimeout(resetTimer);
     }
 
     const trialEndsAtMs = new Date(trialEndsAt).getTime();
 
     if (!Number.isFinite(trialEndsAtMs)) {
-      setTrialCountdown(null);
-      return;
+      const resetTimer = window.setTimeout(() => setTrialCountdown(null), 0);
+      return () => window.clearTimeout(resetTimer);
     }
 
     const formatRemaining = (remainingMs: number) => {
@@ -1594,7 +1632,7 @@ export default function Dashboard() {
 
         if (!trialExpiryRefreshRef.current && userId) {
           trialExpiryRefreshRef.current = true;
-          void loadUsage(userId);
+          void loadUsageRef.current(userId);
         }
 
         return;
@@ -1603,10 +1641,11 @@ export default function Dashboard() {
       setTrialCountdown(formatRemaining(remainingMs));
     };
 
-    tick();
+    const initialTickTimer = window.setTimeout(tick, 0);
     const interval = window.setInterval(tick, 1000);
 
     return () => {
+      window.clearTimeout(initialTickTimer);
       window.clearInterval(interval);
     };
   }, [
@@ -1625,7 +1664,11 @@ export default function Dashboard() {
     ping();
     const interval = setInterval(ping, 5 * 60 * 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [API_BASE]);
+
+  useEffect(() => {
+    loadDashboardRef.current = loadDashboard;
+  });
 
   useEffect(() => {
     let mounted = true;
@@ -1648,7 +1691,7 @@ export default function Dashboard() {
         return dashboardLoadRef.current.promise;
       }
 
-      const promise = loadDashboard(uid).finally(() => {
+      const promise = loadDashboardRef.current(uid).finally(() => {
         if (dashboardLoadRef.current.promise === promise) {
           dashboardLoadRef.current = { uid: "", promise: null };
         }
@@ -1658,13 +1701,12 @@ export default function Dashboard() {
       return promise;
     };
 
-    const applyAuthenticatedSession = (session: any) => {
+    const applyAuthenticatedSession = (session: Session | null) => {
       if (!mounted || !session?.user?.id || !session?.access_token) return;
 
       clearRedirectTimer();
       authTokenRef.current = session.access_token;
       setUser(session.user);
-      setUserEmail(session.user.email || "");
       setCheckingSession(false);
 
       // Do not await loadDashboard from inside onAuthStateChange.
@@ -1750,8 +1792,7 @@ export default function Dashboard() {
 
       if (session && event === "USER_UPDATED") {
         setUser(session.user);
-        setUserEmail(session.user.email || "");
-        return;
+          return;
       }
 
       // TOKEN_REFRESHED only updates authTokenRef above. It must not reload
@@ -1790,7 +1831,6 @@ export default function Dashboard() {
         <UpgradeModal
           onClose={() => setShowUpgrade(false)}
           userId={userId}
-          userEmail={userEmail}
         />
       )}
 
@@ -1912,7 +1952,7 @@ export default function Dashboard() {
             {/* PDF Download */}
             {hasProductAccess && selectedReport && (
                  <DownloadReport
-                reportId={selectedReport.session_id || (selectedReport as any).id || ""}
+                reportId={selectedReport.session_id || selectedReport.id || ""}
                 plan={userPlan}
                 savedQA={savedQA}
                 onUpgradeClick={() => setShowUpgrade(true)}

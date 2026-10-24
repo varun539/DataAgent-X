@@ -49,11 +49,10 @@ def build_customer_features(df: pd.DataFrame) -> pd.DataFrame:
     # Revenue column — flexible fallbac
     revenue_col = None
     for col in (
-        "revenue", "sales", "total_amount", "gmv",
+        "order_total", "revenue", "sales", "total_amount", "gmv",
         "total", "Total", "subtotal", "Subtotal",
         "price", "Price", "amount", "Amount",
-        "lineitem_price", "Lineitem price",
-        "order_total", "gross_revenue",
+        "lineitem_price", "Lineitem price", "gross_revenue",
     ):
         if col in df.columns:
             revenue_col = col
@@ -80,20 +79,151 @@ def build_customer_features(df: pd.DataFrame) -> pd.DataFrame:
         df["order_date"] = df["order_date"].dt.tz_localize(None)
 
     # ── Core RFM ──
-    agg = df.groupby("customer_id").agg(
-        last_order  = ("order_date", "max"),
-        first_order = ("order_date", "min"),
-        frequency   = ("order_date", "count"),
-        monetary    = (revenue_col, "sum"),
+    grouped = df.groupby("customer_id")
+    agg = grouped.agg(
+        last_order=("order_date", "max"),
+        first_order=("order_date", "min"),
     )
+
+    has_line_items = {"product_price", "quantity"}.issubset(df.columns)
+    row_counts = grouped["order_date"].count()
+
+    # Deduplicate known order totals and preserve unknown spending as unknown.
+    if revenue_col == "order_total":
+        amounts = pd.to_numeric(df[revenue_col], errors="coerce")
+        if "order_id" in df.columns:
+            order_ids = df["order_id"].astype("string").str.strip()
+            valid_ids = (
+                order_ids.notna() & order_ids.ne("")
+            ).fillna(False)
+            valid_ids &= df["customer_id"].notna()
+
+            order_rows = df.loc[valid_ids, ["customer_id"]].assign(
+                _order_id=order_ids.loc[valid_ids],
+                _amount=amounts.loc[valid_ids],
+            )
+            order_amounts = pd.Series(dtype=float)
+            if not order_rows.empty:
+                per_order = order_rows.groupby(
+                    ["customer_id", "_order_id"], sort=False
+                )["_amount"].first()
+                per_customer_total = per_order.groupby(
+                    level="customer_id"
+                ).sum(min_count=1)
+                per_customer_complete = (
+                    per_order.notna().groupby(level="customer_id").all()
+                )
+                # Never present a partial sum as complete lifetime spending.
+                order_amounts = per_customer_total.where(
+                    per_customer_complete
+                )
+
+            total_rows = (
+                df.groupby("customer_id").size()
+                .reindex(agg.index).fillna(0)
+            )
+            identified_rows = (
+                valid_ids.groupby(df["customer_id"]).sum()
+                .reindex(agg.index).fillna(0)
+            )
+            incomplete = identified_rows.lt(total_rows)
+            no_identified_orders = identified_rows.eq(0)
+
+            agg["monetary"] = order_amounts.reindex(agg.index)
+
+            if has_line_items:
+                # If every order ID is missing, line-item amounts can still
+                # provide merchandise-spend information, but not reliable AOV.
+                item_amounts = (
+                    pd.to_numeric(df["product_price"], errors="coerce")
+                    * pd.to_numeric(df["quantity"], errors="coerce")
+                )
+                item_spend = (
+                    item_amounts.groupby(df["customer_id"])
+                    .sum(min_count=1).reindex(agg.index)
+                )
+                agg.loc[no_identified_orders, "monetary"] = (
+                    item_spend.loc[no_identified_orders]
+                )
+
+            # With some—but not all—order IDs, the customer's total is partial.
+            # Without IDs or item detail, no reliable spend total can be derived.
+            agg.loc[incomplete & ~no_identified_orders, "monetary"] = np.nan
+            if not has_line_items:
+                agg.loc[incomplete, "monetary"] = np.nan
+
+        elif has_line_items:
+            item_amounts = (
+                pd.to_numeric(df["product_price"], errors="coerce")
+                * pd.to_numeric(df["quantity"], errors="coerce")
+            )
+            agg["monetary"] = (
+                item_amounts.groupby(df["customer_id"])
+                .sum(min_count=1).reindex(agg.index)
+            )
+        else:
+            # No order IDs and no item details: repeated totals are ambiguous.
+            agg["monetary"] = np.nan
+    elif has_line_items:
+        item_amounts = (
+            pd.to_numeric(df["product_price"], errors="coerce")
+            * pd.to_numeric(df["quantity"], errors="coerce")
+        )
+        agg["monetary"] = (
+            item_amounts.groupby(df["customer_id"])
+            .sum(min_count=1).reindex(agg.index)
+        )
+    else:
+        agg["monetary"] = grouped[revenue_col].sum(min_count=1)
+
+    # Count distinct known order IDs, not the number of item rows.
+    if "order_id" in df.columns:
+        order_ids = df["order_id"].astype("string").str.strip()
+        valid_ids = (
+            order_ids.notna() & order_ids.ne("")
+        ).fillna(False)
+        valid_ids &= df["customer_id"].notna()
+
+        unique_order_counts = (
+            df.loc[valid_ids, ["customer_id"]]
+            .assign(_order_id=order_ids.loc[valid_ids])
+            .groupby("customer_id")["_order_id"]
+            .nunique()
+        )
+        unique_order_counts = (
+            unique_order_counts.reindex(agg.index).fillna(0)
+        )
+        # One is a conservative minimum for observed customers without IDs.
+        agg["frequency"] = unique_order_counts.where(
+            unique_order_counts > 0, 1
+        ).astype(int)
+
+        total_rows = (
+            df.groupby("customer_id").size()
+            .reindex(agg.index).fillna(0)
+        )
+        identified_rows = (
+            valid_ids.groupby(df["customer_id"]).sum()
+            .reindex(agg.index).fillna(0)
+        )
+        order_counts_reliable = identified_rows.eq(total_rows)
+    elif has_line_items:
+        agg["frequency"] = pd.Series(1, index=agg.index, dtype=int)
+        order_counts_reliable = pd.Series(False, index=agg.index)
+    else:
+        agg["frequency"] = (
+            row_counts.reindex(agg.index).fillna(0).astype(int)
+        )
+        order_counts_reliable = pd.Series(True, index=agg.index)
 
     agg["recency"] = (now - agg["last_order"]).dt.days.clip(lower=0)
 
+
     # FIX: removed +1e-6 epsilon — causes slight miscalculation
     agg["avg_order_value"] = np.where(
-        agg["frequency"] > 0,
+        order_counts_reliable & (agg["frequency"] > 0),
         agg["monetary"] / agg["frequency"],
-        0.0,
+        np.nan,
     )
 
     # Customer lifespan in days — good churn signal
@@ -110,15 +240,20 @@ def build_customer_features(df: pd.DataFrame) -> pd.DataFrame:
             agg[feat_name] = df.groupby("customer_id")[raw_col].mean()
 
     # ── Customer health score (0–100) ──
-    rec_max  = max(float(agg["recency"].max()),   1.0)
+    rec_max = max(float(agg["recency"].max()), 1.0)
     freq_max = max(float(agg["frequency"].max()), 1.0)
-    mon_max  = max(float(agg["monetary"].max()),  1.0)
+    known_monetary = agg["monetary"].dropna()
+    mon_max = max(
+        float(known_monetary.max()) if not known_monetary.empty else 0.0,
+        1.0,
+    )
 
-    # FIX: clip each sub-score individually — prevents negatives
-    # when new data increases max after the score was computed
-    rec_score  = (1 - (agg["recency"]   / rec_max)).clip(0, 1)
-    freq_score = (agg["frequency"]       / freq_max).clip(0, 1)
-    mon_score  = (agg["monetary"]        / mon_max ).clip(0, 1)
+    rec_score = (1 - (agg["recency"] / rec_max)).clip(0, 1)
+    freq_score = (agg["frequency"] / freq_max).clip(0, 1)
+    # Unknown monetary data receives a neutral contribution to health score.
+    mon_score = (
+        agg["monetary"].fillna(mon_max * 0.5) / mon_max
+    ).clip(0, 1)
 
     agg["customer_health_score"] = (
         (rec_score * 0.4 + freq_score * 0.3 + mon_score * 0.3) * 100

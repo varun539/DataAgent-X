@@ -1,7 +1,7 @@
 "use client";
 export const dynamic = "force-dynamic";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
 const API_BASE_URL =
@@ -106,7 +106,7 @@ export default function AdminPage() {
 
   const [refreshing, setRefreshing] = useState(false);
 
-  async function getAccessToken() {
+  const getAccessToken = useCallback(async () => {
     const {
       data: { session },
     } = await supabase.auth.getSession();
@@ -116,12 +116,12 @@ export default function AdminPage() {
     }
 
     return session.access_token;
-  }
+  }, []);
 
-  async function apiRequest(
+  const apiRequest = useCallback(async (
     endpoint: string,
     options: RequestInit = {}
-  ) {
+  ) => {
     const token = await getAccessToken();
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
@@ -150,17 +150,13 @@ export default function AdminPage() {
     }
 
     return response.json();
-  }
+  }, [getAccessToken]);
 
-  async function loadAdminData(showFullLoader = true) {
+  const loadAdminData = useCallback(async (showFullLoader = true) => {
     try {
-      if (showFullLoader) {
-        setLoading(true);
-      } else {
+      if (!showFullLoader) {
         setRefreshing(true);
       }
-
-      setError("");
 
       const [
         partnersResponse,
@@ -172,6 +168,7 @@ export default function AdminPage() {
         apiRequest("/referrals/admin/commissions"),
       ]);
 
+      setError("");
       setPartners(partnersResponse.partners || []);
       setReferrals(referralsResponse.referrals || []);
       setCommissions(commissionsResponse.commissions || []);
@@ -201,11 +198,14 @@ export default function AdminPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }
+  }, [apiRequest]);
 
   useEffect(() => {
-    loadAdminData();
-  }, []);
+    const timer = window.setTimeout(() => {
+      void loadAdminData();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadAdminData]);
 
   async function createPartner(event: React.FormEvent) {
     event.preventDefault();
@@ -363,15 +363,6 @@ export default function AdminPage() {
     await supabase.auth.signOut();
     window.location.href = "/login";
   }
-
-  const totalCommission = useMemo(
-    () =>
-      commissions.reduce(
-        (sum, commission) => sum + Number(commission.amount || 0),
-        0
-      ),
-    [commissions]
-  );
 
   const pendingCommission = useMemo(
     () =>

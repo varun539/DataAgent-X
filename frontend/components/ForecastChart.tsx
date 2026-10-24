@@ -16,9 +16,7 @@ interface AnalysisResult {
   forecast_dates?: string[];
   forecast_upper?: number[];
   forecast_lower?: number[];
-  metrics?: {
-    forecast?: number[];
-  };
+  metrics?: Record<string, unknown> | null;
 }
 
 // ── Formatting helpers ────────────────────────
@@ -39,12 +37,17 @@ function fmtDate(iso: string): string {
   }
 }
 
+interface TooltipPayloadItem {
+  dataKey?: unknown;
+  value?: number | string | null | readonly (number | string)[];
+}
+
 // ── Custom tooltip ────────────────────────────
 function CustomTooltip({
   active, payload, label, currency = "",
 }: {
   active?: boolean;
-  payload?: readonly any[];
+  payload?: readonly TooltipPayloadItem[];
   label?: string | number;
   currency?: string;
 }) {
@@ -87,9 +90,15 @@ export default function ForecastChart({
   result: AnalysisResult;
   currency?: string;
 }) {
+  const metricForecast = result.metrics?.forecast;
   const rawForecast = result.forecast?.length
     ? result.forecast
-    : result.metrics?.forecast || [];
+    : Array.isArray(metricForecast) &&
+        metricForecast.every(
+          (value): value is number => typeof value === "number"
+        )
+      ? metricForecast
+      : [];
 
   if (!rawForecast.length) {
     return (

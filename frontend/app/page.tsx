@@ -74,7 +74,6 @@ export default function LandingPage() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [userId, setUserId] = useState("");
-  const [userEmail, setUserEmail] = useState("");
 
   useEffect(() => {
     // Capture referral code using first-touch attribution.
@@ -89,7 +88,6 @@ export default function LandingPage() {
     supabase.auth.getSession().then(({ data }) => {
       setIsLoggedIn(!!data.session);
       setUserId(data.session?.user.id || "");
-      setUserEmail(data.session?.user.email || "");
       setCheckingAuth(false);
     });
 
@@ -99,7 +97,6 @@ export default function LandingPage() {
       if (session && event === "SIGNED_IN") {
         setIsLoggedIn(true);
         setUserId(session.user.id);
-        setUserEmail(session.user.email || "");
         router.push("/dashboard");
       } else if (!session) {
         setIsLoggedIn(false);
@@ -126,7 +123,6 @@ export default function LandingPage() {
         <UpgradeModal
           onClose={() => setShowUpgrade(false)}
           userId={userId}
-          userEmail={userEmail}
         />
       )}
 
@@ -328,7 +324,7 @@ export default function LandingPage() {
               Your store is losing customers
               <br />
               <span className="text-red-400">
-                and you have no idea it's happening.
+                and you have no idea it&apos;s happening.
               </span>
             </h2>
 
@@ -740,9 +736,9 @@ export default function LandingPage() {
             </div>
 
             <h2 className="text-3xl md:text-5xl font-black leading-tight mb-5">
-              Every day you don't know
+              Every day you don&apos;t know
               <br />
-              <span className="text-indigo-500">who's about to leave</span>
+              <span className="text-indigo-500">who&apos;s about to leave</span>
               {" "}—
               <br />
               your competitor might win them back.
