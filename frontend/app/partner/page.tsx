@@ -12,12 +12,12 @@ import {
   Copy,
   ExternalLink,
   Link2,
-  Loader2,
   LogOut,
   RefreshCw,
   Users,
   Wallet,
   XCircle,
+  type LucideIcon,
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
@@ -193,7 +193,7 @@ function StatCard({
   label: string;
   value: string;
   sublabel: string;
-  icon: any;
+  icon: LucideIcon;
   iconClass: string;
 }) {
   return (
@@ -365,7 +365,9 @@ export default function PartnerDashboard() {
 
 
   useEffect(() => {
-    loadPartnerDashboard();
+    const timer = window.setTimeout(() => {
+      void loadPartnerDashboard();
+    }, 0);
 
     const {
       data: subscription,
@@ -383,6 +385,7 @@ export default function PartnerDashboard() {
     );
 
     return () => {
+      window.clearTimeout(timer);
       subscription.subscription.unsubscribe();
     };
   }, [loadPartnerDashboard, router]);

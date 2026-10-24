@@ -34,7 +34,7 @@ export default function PrivacyPolicy() {
           <section>
             <h2 className="text-xl font-black text-white mb-4">1. Introduction</h2>
             <p>
-              DataAgent X ("we", "our", or "us") is operated by Varun B, an independent developer.
+              DataAgent X (&quot;we&quot;, &quot;our&quot;, or &quot;us&quot;) is operated by Varun B, an independent developer.
               We are committed to protecting your personal information and your right to privacy.
               This Privacy Policy explains how we collect, use, and protect your data when you use
               our service at <a href="https://dataagentx.app" className="text-indigo-400 hover:underline">dataagentx.app</a>.
@@ -202,7 +202,7 @@ export default function PrivacyPolicy() {
           </section>
 
           <section>
-            <h2 className="text-xl font-black text-white mb-4">9. Children's Privacy</h2>
+            <h2 className="text-xl font-black text-white mb-4">9. Children&apos;s Privacy</h2>
             <p>
               DataAgent X is not intended for use by anyone under the age of 18.
               We do not knowingly collect personal information from children.
@@ -213,7 +213,7 @@ export default function PrivacyPolicy() {
             <h2 className="text-xl font-black text-white mb-4">10. Changes to This Policy</h2>
             <p>
               We may update this Privacy Policy from time to time. We will notify you of any
-              changes by posting the new policy on this page and updating the "Last updated" date.
+              changes by posting the new policy on this page and updating the &quot;Last updated&quot; date.
               Continued use of our service after changes constitutes acceptance of the new policy.
             </p>
           </section>

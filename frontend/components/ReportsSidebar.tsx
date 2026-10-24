@@ -25,9 +25,9 @@ interface ReportMeta {
 }
 
 interface AnalysisResult {
+  id?: string;
   session_id?: string;
   ai_summary?: string;
-  [key: string]: any;
 }
 
 interface ReportsSidebarProps {
@@ -366,7 +366,7 @@ export default function ReportsSidebar({
             {reports.map((report, index) => {
               const isSelected =
                 selectedReport?.session_id === report.id ||
-                (selectedReport as any)?.id === report.id;
+                selectedReport?.id === report.id;
 
               const theme = getReportTheme(report.health_score, index);
 

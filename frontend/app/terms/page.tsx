@@ -34,13 +34,13 @@ export default function TermsOfService() {
           <section>
             <h2 className="text-xl font-black text-white mb-4">1. Acceptance of Terms</h2>
             <p>
-              By accessing or using DataAgent X ("the Service") at{" "}
+              By accessing or using DataAgent X (&quot;the Service&quot;) at{" "}
               <a href="https://dataagentx.app" className="text-indigo-400 hover:underline">dataagentx.app</a>,
               you agree to be bound by these Terms of Service. If you do not agree to these terms,
               please do not use the Service.
             </p>
             <p className="mt-3">
-              DataAgent X is operated by Varun B ("we", "us", or "our"). We reserve the right
+              DataAgent X is operated by Varun B (&quot;we&quot;, &quot;us&quot;, or &quot;our&quot;). We reserve the right
               to update these terms at any time. Continued use of the Service after changes
               constitutes your acceptance.
             </p>
@@ -179,7 +179,7 @@ export default function TermsOfService() {
           <section>
             <h2 className="text-xl font-black text-white mb-4">8. Disclaimer of Warranties</h2>
             <p className="mb-3">
-              DataAgent X is provided "as is" without warranties of any kind. We do not guarantee:
+              DataAgent X is provided &quot;as is&quot; without warranties of any kind. We do not guarantee:
             </p>
             <ul className="space-y-2 text-sm">
               {[

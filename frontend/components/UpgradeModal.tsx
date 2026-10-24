@@ -27,13 +27,11 @@ type Plan = "starter" | "pro";
 interface UpgradeModalProps {
   onClose: () => void;
   userId: string;
-  userEmail: string;
 }
 
 export default function UpgradeModal({
   onClose,
   userId,
-  userEmail,
 }: UpgradeModalProps) {
   const [loading, setLoading] = useState<Plan | null>(null);
 

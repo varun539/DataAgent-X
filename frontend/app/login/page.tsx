@@ -584,7 +584,7 @@ export default function LoginPage() {
 
             {mode === "login" && (
               <p className="text-center text-sm text-slate-500 pt-1">
-                Don't have an account?
+                Don&apos;t have an account?
                 <button
                   onClick={() =>
                     switchMode("signup")

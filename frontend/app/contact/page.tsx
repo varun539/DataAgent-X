@@ -8,7 +8,7 @@ export default function ContactPage() {
         </h1>
 
         <p className="text-gray-700 mb-8 leading-7">
-          We'd love to hear from you. Whether you have a question, feedback,
+          We&apos;d love to hear from you. Whether you have a question, feedback,
           or want to learn more about DataAgent X, feel free to reach out.
         </p>
 
