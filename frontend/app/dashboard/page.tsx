@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import AICopilot from "@/components/AICopilot";
 import VipCustomers from "@/components/VipCustomers";
 import ExecutiveSummary from "@/components/ExecutiveSummary";
+import Discoveries from "@/components/Discoveries";
 import ReportsSidebar from "@/components/ReportsSidebar";
 import MoneyLeaks from "@/components/MoneyLeaks";
 import CustomerRisk from "@/components/CustomerRisk";
@@ -19,7 +20,7 @@ import UpgradeModal from "@/components/UpgradeModal";
 import {
   AlertTriangle, ChevronRight, Download, Loader2,
   Play, RefreshCw, Store, TrendingUp, UploadCloud,
-  Zap, Users, Shield, Activity, LogOut, Lock,
+  Zap, Activity, LogOut, Lock,
   type LucideIcon,
 } from "lucide-react";
 
@@ -153,7 +154,7 @@ function Card({ children, className = "", onClick }: {
     <div
       onClick={onClick}
       className={`
-        relative bg-[#0d0d14] border border-white/[0.06]
+        relative bg-[#0E1424] border border-white/[0.06]
         rounded-2xl p-6 overflow-hidden
         transition-all duration-300
         hover:border-white/[0.10] hover:shadow-xl hover:shadow-black/40
@@ -195,21 +196,23 @@ function Pulse({ className = "" }: { className?: string }) {
 
 function DashboardSkeleton() {
   return (
-    <div className="space-y-6">
-      <Pulse className="h-28 w-full rounded-2xl" />
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        {[...Array(4)].map((_, i) => <Pulse key={i} className="h-36 rounded-2xl" />)}
+    <div className="space-y-6" aria-busy="true" aria-label="Loading report">
+      {/* briefing */}
+      <Pulse className="h-64 w-full rounded-[22px]" />
+      {/* discoveries */}
+      <div className="space-y-3">
+        <Pulse className="h-6 w-48" />
+        <Pulse className="h-24 w-full rounded-xl" />
+        <Pulse className="h-24 w-full rounded-xl" />
       </div>
+      {/* kpi strip */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        {[...Array(4)].map((_, i) => <Pulse key={i} className="h-28 rounded-2xl" />)}
+      </div>
+      {/* chart + drivers */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Pulse className="xl:col-span-2 h-80 rounded-2xl" />
         <Pulse className="h-80 rounded-2xl" />
-      </div>
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        {[...Array(4)].map((_, i) => <Pulse key={i} className="h-32 rounded-2xl" />)}
-      </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Pulse className="h-64 rounded-2xl" />
-        <Pulse className="h-64 rounded-2xl" />
       </div>
     </div>
   );
@@ -225,25 +228,25 @@ function KpiCard({ label, value, prefix = "", suffix = "", icon: Icon, accentCol
 }) {
   const trendColor = trend === "up" ? "text-emerald-400" : trend === "down" ? "text-red-400" : "text-slate-500";
   return (
-    <Card className="flex flex-col justify-between min-h-[150px] group">
+    <Card className="flex flex-col justify-between min-h-[112px] !p-4 group">
       <div className="flex items-center justify-between">
-        <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${accentColor} bg-current/10`}
-          style={{ backgroundColor: "rgba(99,102,241,0.08)" }}>
-          <Icon size={18} className={accentColor} />
+        <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-white/[0.04] border border-white/[0.06]">
+          <Icon size={16} className={accentColor} aria-hidden="true" />
         </div>
         {trend && (
           <ChevronRight
             size={14}
+            aria-hidden="true"
             className={`${trendColor} ${trend === "up" ? "-rotate-45" : trend === "down" ? "rotate-45" : ""} transition-transform`}
           />
         )}
       </div>
       <div className="mt-3">
-        <p className="text-slate-500 text-[10px] uppercase font-bold tracking-widest mb-1">{label}</p>
-        <h3 className="text-2xl font-black text-white tabular-nums">
+        <p className="text-slate-400 text-xs mb-0.5">{label}</p>
+        <h3 className="text-2xl font-extrabold text-white tabular-nums tracking-tight">
           {prefix}{typeof value === "number" ? value.toLocaleString() : value}{suffix}
         </h3>
-        {sublabel && <p className="text-[11px] text-slate-600 mt-1 leading-tight">{sublabel}</p>}
+        {sublabel && <p className="text-[11px] text-slate-500 mt-0.5 leading-tight">{sublabel}</p>}
       </div>
     </Card>
   );
@@ -268,7 +271,7 @@ function GrowthDrivers({ features }: { features: AnalysisResult["feature_importa
           <h3 className="text-base font-bold text-white">Growth Drivers</h3>
           <p className="text-[11px] text-slate-500 mt-0.5">Top factors controlling revenue</p>
         </div>
-        <Badge color="indigo">AI Ranked</Badge>
+        <Badge color="indigo">Model-ranked</Badge>
       </div>
       <div className="space-y-4">
         {items.map((item, i) => {
@@ -510,7 +513,6 @@ export default function Dashboard() {
     selectedReport?.customer_segments?.risky?.length ??
     0
   );
-  const vipCount         = selectedReport?.customer_segments?.loyal?.length || 0;
   const forecastGrowth   = Number(selectedReport?.forecast_growth ?? 0);
   const forecastConf     = selectedReport?.forecast_confidence ?? "medium";
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
@@ -1817,7 +1819,7 @@ export default function Dashboard() {
 
   if (checkingSession) {
     return (
-      <main className="min-h-screen bg-[#070710] flex items-center justify-center">
+      <main className="min-h-screen bg-[#070B14] flex items-center justify-center">
         <div className="w-12 h-12 rounded-2xl border border-indigo-500/30 bg-indigo-500/10 animate-pulse" />
       </main>
     );
@@ -1826,7 +1828,7 @@ export default function Dashboard() {
   const userName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   
   return (
-    <div className="min-h-screen bg-[#070710] text-white flex font-sans">
+    <div className="min-h-screen bg-[#070B14] text-white flex font-sans">
       {showUpgrade && (
         <UpgradeModal
           onClose={() => setShowUpgrade(false)}
@@ -1869,7 +1871,7 @@ export default function Dashboard() {
 
        
        {/* ── TOPBAR ── */}
-        <header className="sticky top-0 z-30 bg-[#070710]/80 backdrop-blur-xl border-b border-white/[0.05] px-4 lg:px-8 py-3.5 flex items-center justify-between gap-4 flex-wrap">
+        <header className="sticky top-0 z-30 bg-[#070B14]/80 backdrop-blur-xl border-b border-white/[0.05] px-4 lg:px-8 py-3.5 flex items-center justify-between gap-4 flex-wrap">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-white truncate">
               {selectedReport ? "Store Intelligence" : `Welcome back, ${userName}`}
@@ -1991,9 +1993,11 @@ export default function Dashboard() {
             {/* Logout */}
             <button
               onClick={handleLogout}
+              aria-label="Log out"
+              title="Log out"
               className="p-2 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-500 hover:text-red-400 hover:border-red-500/20 transition-colors"
             >
-              <LogOut size={14} />
+              <LogOut size={14} aria-hidden="true" />
             </button>
         
           </div>
@@ -2166,11 +2170,55 @@ export default function Dashboard() {
                   hasStore={hasConnectedStore}
                 />
               )}
-            </div>          ) : (
+            </div>
+          ) : (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
-              {/* 1. Executive Summary */}
-              <ExecutiveSummary summary={selectedReport.ai_summary ?? ""} />
+              {/* 1. AI Briefing — text is AI-written; figures are existing report values */}
+              <ExecutiveSummary
+                summary={selectedReport.ai_summary ?? ""}
+                signals={[
+                  {
+                    label: "Customer health",
+                    value: `${healthScore.toFixed(1)}%`,
+                    hint: healthStatus,
+                    tone: healthScore >= 75 ? "good" : healthScore >= 50 ? "warn" : "risk",
+                  },
+                  {
+                    label: "High-risk customers",
+                    value: String(riskCount),
+                    hint: `${churnRisk}% predicted churn risk`,
+                    tone: riskCount > 0 ? "warn" : "good",
+                  },
+                  {
+                    label: "Revenue forecast",
+                    value: forecastGrowth > 0 ? `+${forecastGrowth}%` : forecastGrowth < 0 ? `${forecastGrowth}%` : "Stable",
+                    hint: `${forecastConf} confidence`,
+                    tone: forecastGrowth < 0 ? "warn" : forecastGrowth > 0 ? "good" : "neutral",
+                  },
+                  {
+                    label: "Repeat rate",
+                    value: `${repeatRate.toFixed(1)}%`,
+                    hint: "Returning buyers",
+                    tone: "neutral",
+                  },
+                ]}
+              />
+
+              {/* 1b. Discoveries — built only from existing report fields */}
+              <Discoveries
+                currency={currency}
+                plan={userPlan}
+                moneyLeaks={selectedReport.money_leaks}
+                riskCount={riskCount}
+                riskTotals={selectedReport.risk_comparison_totals}
+                newlyAtRisk={selectedReport.newly_at_risk}
+                featureImportance={selectedReport.feature_importance}
+                forecast={selectedReport.forecast}
+                monthlyForecast={selectedReport.monthly_revenue_forecast}
+                forecastGrowth={forecastGrowth}
+                forecastConfidence={forecastConf}
+              />
 
               {/* 2. KPI Row */}
               <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
@@ -2243,48 +2291,14 @@ export default function Dashboard() {
                     
                   </div>
                   <div className="flex items-center gap-5 mt-4 text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 bg-indigo-500 rounded-full inline-block" /> Forecast</span>
-                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 border-t border-dashed border-indigo-300 inline-block" /> Confidence bounds</span>
+                    <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 bg-cyan-400 rounded-full inline-block" /> Forecast</span>
+                    {(selectedReport.forecast_upper?.length ?? 0) > 0 && (selectedReport.forecast_lower?.length ?? 0) > 0 && (
+                      <span className="flex items-center gap-1.5"><span className="w-3 h-0.5 border-t border-dashed border-cyan-300 inline-block" /> Confidence bounds</span>
+                    )}
                   </div>
                 </Card>
 
                 <GrowthDrivers features={selectedReport.feature_importance} />
-              </div>
-
-              {/* 4. Retention KPIs */}
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-                <Card className="min-h-[120px]">
-                  <div className="flex items-center gap-2 mb-3">
-                    <Shield size={15} className="text-emerald-400" />
-                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Customer Health</p>
-                  </div>
-                  <h4 className="text-2xl font-black text-emerald-400">{healthScore.toFixed(1)}%</h4>
-                  <p className="text-[11px] text-slate-600 mt-1">{healthStatus}</p>
-                </Card>
-                <Card className="min-h-[120px]">
-                  <div className="flex items-center gap-2 mb-3">
-                    <RefreshCw size={15} className="text-indigo-400" />
-                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Repeat Rate</p>
-                  </div>
-                  <h4 className="text-2xl font-black text-indigo-400">{repeatRate.toFixed(1)}%</h4>
-                  <p className="text-[11px] text-slate-600 mt-1">Returning buyer share</p>
-                </Card>
-                <Card className="min-h-[120px]">
-                  <div className="flex items-center gap-2 mb-3">
-                    <AlertTriangle size={15} className="text-red-400" />
-                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">High Risk</p>
-                  </div>
-                  <h4 className="text-2xl font-black text-red-400">{riskCount}</h4>
-                  <p className="text-[11px] text-slate-600 mt-1">Customers flagged</p>
-                </Card>
-                <Card className="min-h-[120px]">
-                  <div className="flex items-center gap-2 mb-3">
-                    <Users size={15} className="text-amber-400" />
-                    <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">VIP Customers</p>
-                  </div>
-                  <h4 className="text-2xl font-black text-amber-400">{vipCount}</h4>
-                  <p className="text-[11px] text-slate-600 mt-1">High-value loyal buyers</p>
-                </Card>
               </div>
 
               {/* 5. Customer Intelligence */}
@@ -2302,6 +2316,7 @@ export default function Dashboard() {
                 />
                 <VipCustomers
                   customers={selectedReport.customer_segments?.loyal || []}
+                  currency={currency}
                   plan={userPlan}
                   onUpgradeClick={() => setShowUpgrade(true)}
                 />
@@ -2316,14 +2331,16 @@ export default function Dashboard() {
               
               {/* 7. Period Comparison */}
               <ComparePanel current={selectedReport} previous={comparisonReport}  currency={currency} />
+
               {/* 8. AI Copilot */}
+              <div id="ai-copilot" className="scroll-mt-24" />
               <AICopilot
                 key={selectedReport?.session_id}
                 report={selectedReport}
                 plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}
                 onUpgradeClick={() => setShowUpgrade(true)}
-              />	
+              />
             </motion.div>
           )}
         </div>
