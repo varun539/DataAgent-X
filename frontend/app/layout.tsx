@@ -1,11 +1,16 @@
 import type { Metadata } from "next";
-import { Syne } from "next/font/google";
+import { Inter, Syne } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
 
 import PostLoginRouter from "@/components/PostLoginRouter";
 import ReferralCapture from "@/components/ReferralCapture";
 import LemonSqueezyScript from "@/components/LemonSqueezyScript";
+
+const inter = Inter({
+  subsets: ["latin"],
+  variable: "--font-inter",
+});
 
 const syne = Syne({
   subsets: ["latin"],
@@ -24,7 +29,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={syne.variable}>
+      <body className={`${inter.variable} ${syne.variable}`}>
         {/* Lemon Squeezy affiliate configuration */}
         <Script id="lemon-squeezy-affiliate-config" strategy="afterInteractive">
           {`window.lemonSqueezyAffiliateConfig = { store: "dataagentx" };`}
