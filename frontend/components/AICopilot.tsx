@@ -1,9 +1,10 @@
-
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { Bot, Loader2, Send, Sparkles, User, Wand2, FileText, Check, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Bot, Check, FileText, Loader2, Send, Sparkles, User, Wand2, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import LockedFeature from "@/components/LockedFeature";
+import ProvenanceTag from "@/components/ui/ProvenanceTag";
+import { subscribeToCopilotAsk } from "@/lib/copilotEvents";
 import { supabase } from "@/lib/supabase";
 
 interface AICopilotProps {
@@ -18,6 +19,8 @@ interface ChatMessage {
   content: string;
   savedToReport?: boolean;
   questionText?: string;
+  /** Only genuine successful backend Copilot replies receive AI provenance. */
+  kind?: "ai" | "system";
 }
 
 interface QAItem {
@@ -47,6 +50,11 @@ interface CopilotReport {
   total_orders?: number;
   total_customers?: number;
   high_risk_customers?: unknown;
+  currency?: string;
+  customers?: {
+    total_high_risk?: number;
+    high_risk_customers?: unknown[];
+  };
   revenue?: {
     currency?: string;
     product_breakdown?: ProductBreakdownItem[];
@@ -72,9 +80,24 @@ interface CopilotReport {
   insights?: unknown[];
 }
 
-const conversationSets = [
+// ─────────────────────────────────────────────
+// SUGGESTED QUESTIONS
+// Data-specific categories appear only when this report contains the relevant
+// data. General Growth and Strategy prompts remain available as exploratory questions.
+// ─────────────────────────────────────────────
+const hasItems = (v: unknown) => Array.isArray(v) && v.length > 0;
+
+interface QuestionSet {
+  label: string;
+  questions: string[];
+  available?: (r: CopilotReport) => boolean;
+}
+
+const conversationSets: QuestionSet[] = [
   {
-    label: "🛍️ Product",
+    label: "Product",
+    available: (r) =>
+      hasItems(r.product_breakdown) || hasItems(r.revenue?.product_breakdown),
     questions: [
       "Which product category drives most revenue?",
       "Why is that category performing better?",
@@ -82,16 +105,22 @@ const conversationSets = [
     ],
   },
   {
-    label: "🚨 Churn",
+    label: "Churn",
+    available: (r) =>
+      hasItems(r.customer_segments?.risky) ||
+      hasItems(r.churn_insights) ||
+      hasItems(r.high_risk_customers) ||
+      Number(r.high_risk_customers) > 0,
     questions: [
       "Which customers are at risk of churning?",
       "What's the best way to reach out to them?",
       "What offer should I give them specifically?",
     ],
   },
-
-{
-    label: "💰 Revenue",
+  {
+    label: "Revenue",
+    available: (r) =>
+      hasItems(r.forecast) || Number(r.monthly_revenue_forecast) > 0,
     questions: [
       "What is my revenue forecast for next week?",
       "What is my estimated monthly revenue?",
@@ -99,7 +128,7 @@ const conversationSets = [
     ],
   },
   {
-    label: "📈 Growth",
+    label: "Growth",
     questions: [
       "What's my biggest growth opportunity right now?",
       "How do I execute on that opportunity?",
@@ -107,7 +136,10 @@ const conversationSets = [
     ],
   },
   {
-    label: "👥 Customers",
+    label: "Customers",
+    available: (r) =>
+      hasItems(r.customer_segments?.loyal) ||
+      hasItems(r.customer_segments?.risky),
     questions: [
       "Which customers are most valuable?",
       "How do I turn one-time buyers into repeat customers?",
@@ -115,7 +147,7 @@ const conversationSets = [
     ],
   },
   {
-    label: "🎯 Strategy",
+    label: "Strategy",
     questions: [
       "What should I fix first in my store?",
       "Where am I losing the most money?",
@@ -124,33 +156,144 @@ const conversationSets = [
   },
 ];
 
+// ─────────────────────────────────────────────
+// LIGHT MARKDOWN RENDERING FOR AI ANSWERS
+// Formatting only: paragraphs, bullets, numbered lists, headings, **bold**.
+// Rendered as React nodes (never as HTML). The saved/PDF text is the raw answer.
+// ─────────────────────────────────────────────
+function renderInline(text: string): ReactNode[] {
+  return text.split(/(\*\*[^*\n]+\*\*)/g).map((part, i) =>
+    part.length > 4 && part.startsWith("**") && part.endsWith("**") ? (
+      <strong key={i} className="font-semibold text-white">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      <span key={i}>{part}</span>
+    )
+  );
+}
+
+function RichText({ text }: { text: string }) {
+  const blocks: ReactNode[] = [];
+  let para: string[] = [];
+  let listItems: string[] = [];
+  let listOrdered = false;
+
+  const flushPara = () => {
+    if (!para.length) return;
+    blocks.push(
+      <p key={`p-${blocks.length}`}>
+        {para.map((line, i) => (
+          <span key={i}>
+            {i > 0 && <br />}
+            {renderInline(line)}
+          </span>
+        ))}
+      </p>
+    );
+    para = [];
+  };
+
+  const flushList = () => {
+    if (!listItems.length) return;
+    const Tag = listOrdered ? "ol" : "ul";
+    blocks.push(
+      <Tag
+        key={`l-${blocks.length}`}
+        className={`space-y-1 pl-5 ${listOrdered ? "list-decimal" : "list-disc"} marker:text-slate-500`}
+      >
+        {listItems.map((item, i) => (
+          <li key={i}>{renderInline(item)}</li>
+        ))}
+      </Tag>
+    );
+    listItems = [];
+  };
+
+  for (const raw of text.replace(/\r/g, "").split("\n")) {
+    const line = raw.trim();
+
+    if (!line) {
+      flushPara();
+      flushList();
+      continue;
+    }
+
+    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    const bullet = line.match(/^[-*•]\s+(.*)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.*)$/);
+
+    if (heading) {
+      flushPara();
+      flushList();
+      blocks.push(
+        <p key={`h-${blocks.length}`} className="font-semibold text-white">
+          {renderInline(heading[1])}
+        </p>
+      );
+    } else if (bullet || numbered) {
+      flushPara();
+      const ordered = Boolean(numbered);
+      if (listItems.length && ordered !== listOrdered) flushList();
+      listOrdered = ordered;
+      listItems.push((bullet ?? numbered)![1]);
+    } else {
+      flushList();
+      para.push(line);
+    }
+  }
+
+  flushPara();
+  flushList();
+
+  return <div className="space-y-3">{blocks}</div>;
+}
+
+// ─────────────────────────────────────────────
+// COPILOT UI
+// ─────────────────────────────────────────────
 function CopilotUI({
   report,
   onQAUpdate,
   onUpgradeClick,
+  listenForAsk = false,
 }: {
   report: CopilotReport;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
+  listenForAsk?: boolean;
 }) {
   const [message,  setMessage]  = useState("");
   const [loading,  setLoading]  = useState(false);
   const [savedQA,  setSavedQA]  = useState<QAItem[]>([]);
+  const [activeSet, setActiveSet] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([{
     role: "assistant",
     content: "Hi — I'm your AI business copilot. Ask me about churn, revenue trends, customer behavior, forecasts, or growth opportunities.",
+    kind: "system",
   }]);
 
   const bottomRef  = useRef<HTMLDivElement | null>(null);
+  const inputRef   = useRef<HTMLInputElement | null>(null);
   const isFirstRef = useRef(true);
   const onQAUpdateRef = useRef(onQAUpdate);
   const API_BASE = (
     process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
   ).replace(/\/$/, "");
 
+  const sets = useMemo(
+    () => conversationSets.filter((s) => !s.available || s.available(report)),
+    [report]
+  );
+  const current = sets[Math.min(activeSet, sets.length - 1)];
+
   useEffect(() => {
     if (isFirstRef.current) { isFirstRef.current = false; return; }
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: reduce ? "auto" : "smooth",
+      block: "nearest",
+    });
   }, [messages]);
 
   useEffect(() => {
@@ -160,6 +303,16 @@ function CopilotUI({
   useEffect(() => {
     onQAUpdateRef.current?.(savedQA);
   }, [savedQA]);
+
+  // "Ask the Copilot" buttons elsewhere on the page pre-fill the input.
+  // Nothing is sent until the person presses Send.
+  useEffect(() => {
+    if (!listenForAsk) return;
+    return subscribeToCopilotAsk(({ question }) => {
+      setMessage(question);
+      inputRef.current?.focus({ preventScroll: true });
+    });
+  }, [listenForAsk]);
 
   const sendMessage = async (prompt?: string) => {
     const finalMessage = prompt || message;
@@ -181,6 +334,7 @@ function CopilotUI({
             role: "assistant",
             content: "Your session has expired. Please sign in again.",
             questionText: finalMessage,
+            kind: "system",
           },
         ]);
         return;
@@ -190,6 +344,18 @@ function CopilotUI({
         ...messages,
         { role: "user", content: finalMessage },
       ];
+
+      // The dashboard can provide product breakdown and currency either at
+      // the report root or nested under revenue. Preserve both response shapes.
+      const products =
+        report?.product_breakdown || report?.revenue?.product_breakdown || [];
+      const currency = report?.revenue?.currency || report?.currency || "$";
+      const highRiskCustomers =
+        report?.high_risk_customers ??
+        report?.customers?.total_high_risk ??
+        report?.customers?.high_risk_customers ??
+        report?.customer_segments?.risky?.length ??
+        0;
 
       setMessages(updatedMessages);
       setMessage("");
@@ -213,17 +379,17 @@ function CopilotUI({
               total_revenue:            report?.total_revenue,
               total_orders:             report?.total_orders,
               total_customers:          report?.total_customers,
-              high_risk_customers:      report?.high_risk_customers,
-              currency:                 report?.revenue?.currency || "$",
+              high_risk_customers:      highRiskCustomers,
+              currency,
               growth_drivers:           report?.feature_importance || [],
-              product_breakdown:        report?.product_breakdown || report?.revenue?.product_breakdown || [],
-              top_category:             report?.product_breakdown?.[0]?.category || "",
-              category_revenue:         (report?.product_breakdown || []).map((p: ProductBreakdownItem) =>
-                `${p.category}: $${p.total_revenue?.toLocaleString()} (${p.orders} orders)`
+              product_breakdown:        products,
+              top_category:             products[0]?.category || products[0]?.product || "",
+              category_revenue:         products.map((p: ProductBreakdownItem) =>
+                `${p.category || p.product || "Unknown"}: ${currency}${(p.total_revenue ?? 0).toLocaleString()} (${p.orders ?? 0} orders)`
               ),
-              top_products:      (report?.product_breakdown || []).slice(0, 5),
-              product_revenue:   (report?.product_breakdown || []).map((p: ProductBreakdownItem) =>
-                `${p.category || p.product}: $${p.total_revenue?.toLocaleString() || 0}`
+              top_products:      products.slice(0, 5),
+              product_revenue:   products.map((p: ProductBreakdownItem) =>
+                `${p.category || p.product || "Unknown"}: ${currency}${(p.total_revenue ?? 0).toLocaleString()}`
               ),
               all_products:      (report?.schema_profile || [])
                 .filter((col: SchemaProfileColumn) => col.name === 'product')
@@ -259,6 +425,7 @@ function CopilotUI({
             role: "assistant",
             content: "Your session has expired. Please sign in again.",
             questionText: finalMessage,
+            kind: "system",
           },
         ]);
         return;
@@ -266,9 +433,13 @@ function CopilotUI({
 
       if (res.status === 403) {
         const errorData = await res.json().catch(() => ({}));
+        const detail = errorData?.detail;
         const message =
-          errorData?.detail ||
-          "AI Business Copilot is locked for your current plan or trial status.";
+          typeof detail === "string"
+            ? detail
+            : typeof detail?.message === "string"
+              ? detail.message
+              : "AI Business Copilot is locked for your current plan or trial status.";
 
         setMessages(prev => [
           ...prev,
@@ -276,6 +447,7 @@ function CopilotUI({
             role: "assistant",
             content: message,
             questionText: finalMessage,
+            kind: "system",
           },
         ]);
 
@@ -287,19 +459,26 @@ function CopilotUI({
         throw new Error("Chat request failed");
       }
 
-      const data = await res.json();
+      const data: unknown = await res.json();
+      const response =
+        typeof data === "object" && data !== null && "response" in data &&
+        typeof (data as { response?: unknown }).response === "string"
+          ? (data as { response: string }).response.trim()
+          : "";
 
       setMessages(prev => [...prev, {
         role: "assistant",
-        content: data.response || "No response generated.",
+        content: response || "No response generated.",
         savedToReport: false,
         questionText: finalMessage,
+        kind: response ? "ai" : "system",
       }]);
     } catch {
       setMessages(prev => [...prev, {
         role: "assistant",
         content: "Something went wrong while generating insights.",
         questionText: finalMessage,
+        kind: "system",
       }]);
     } finally {
       setLoading(false);
@@ -308,7 +487,7 @@ function CopilotUI({
 
   const saveToReport = (index: number) => {
     const msg = messages[index];
-    if (!msg || msg.role !== "assistant" || msg.savedToReport) return;
+    if (!msg || msg.role !== "assistant" || msg.kind !== "ai" || msg.savedToReport) return;
     setSavedQA(prev => [...prev, { question: msg.questionText || "Business question", answer: msg.content }]);
     setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: true } : m));
   };
@@ -316,93 +495,128 @@ function CopilotUI({
   const removeFromReport = (index: number) => {
     const msg = messages[index];
     if (!msg) return;
-    setSavedQA(prev => prev.filter(qa => qa.answer !== msg.content));
+    setSavedQA(prev => {
+      const matchIndex = prev.findIndex(
+        qa =>
+          qa.answer === msg.content &&
+          qa.question === (msg.questionText || "Business question")
+      );
+
+      if (matchIndex === -1) return prev;
+      return [...prev.slice(0, matchIndex), ...prev.slice(matchIndex + 1)];
+    });
     setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: false } : m));
   };
 
   return (
-    <div className="rounded-3xl border border-white/[0.06] bg-white/[0.03] overflow-hidden backdrop-blur-xl">
+    <section
+      aria-label="AI Business Copilot"
+      className="ai-panel rounded-[22px] overflow-hidden"
+    >
       {/* HEADER */}
-      <div className="p-6 border-b border-white/[0.06] flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 flex items-center justify-center">
-            <Sparkles size={22} className="text-indigo-400" />
+      <div className="p-5 sm:p-6 border-b border-white/[0.07] flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-violet-500/15 flex items-center justify-center shrink-0">
+            <Sparkles size={20} className="text-violet-300" aria-hidden="true" />
           </div>
-          <div>
-            <h3 className="text-lg font-black text-white">AI Business Copilot</h3>
-            <p className="text-xs text-slate-500 mt-1">Grounded in your real business data</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          {savedQA.length > 0 && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold">
-              <FileText size={12} />
-              {savedQA.length} insight{savedQA.length > 1 ? "s" : ""} saved to PDF
-            </div>
-          )}
-          <div className="hidden md:flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold">
-            <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            LIVE CONTEXT
+          <div className="min-w-0">
+            <h3 className="font-display text-lg font-bold text-white">AI Business Copilot</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Ask about the report you have open. Answers are written by AI from its data.
+            </p>
           </div>
         </div>
+        {savedQA.length > 0 && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs font-semibold">
+            <FileText size={12} aria-hidden="true" />
+            {savedQA.length} answer{savedQA.length > 1 ? "s" : ""} saved to PDF
+          </div>
+        )}
       </div>
 
-      {/* QUESTION SETS */}
-      <div className="p-4 border-b border-white/[0.06] max-h-52 overflow-y-auto">
-        <div className="flex flex-col gap-2">
-          {conversationSets.map((set, si) => (
-            <div key={si} className="flex items-start gap-2">
-              <span className="text-[10px] font-bold text-slate-500 pt-2 w-20 shrink-0">{set.label}</span>
-              <div className="flex flex-wrap gap-1.5">
-                {set.questions.map((q, qi) => (
-                  <button
-                    key={qi}
-                    onClick={() => sendMessage(q)}
-                    className="px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 transition-all text-[11px] text-slate-300 hover:text-white flex items-center gap-1.5"
-                  >
-                    <Wand2 size={9} /> {q}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+      {/* SUGGESTED QUESTIONS */}
+      {current && (
+        <div className="px-5 sm:px-6 py-4 border-b border-white/[0.07]">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Question topics">
+            {sets.map((set, i) => {
+              const isActive = set === current;
+              return (
+                <button
+                  key={set.label}
+                  type="button"
+                  onClick={() => setActiveSet(i)}
+                  aria-pressed={isActive}
+                  className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    isActive
+                      ? "border-violet-400/40 bg-violet-500/20 text-white"
+                      : "border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-white hover:border-white/[0.16]"
+                  }`}
+                >
+                  {set.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            {current.questions.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => sendMessage(q)}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:border-violet-400/30 hover:bg-violet-500/10 hover:text-white disabled:opacity-50"
+              >
+                <Wand2 size={11} className="shrink-0 text-violet-300" aria-hidden="true" />
+                {q}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* CHAT */}
-      <div className="h-[420px] overflow-y-auto p-6 space-y-4">
-        <AnimatePresence>
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Conversation"
+        className="h-[min(62vh,520px)] min-h-[300px] overflow-y-auto p-5 sm:p-6 space-y-4"
+      >
+        <AnimatePresence initial={false}>
           {messages.map((msg, index) => (
-            <motion.div key={index} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
+            <motion.div key={index} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
               className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
               {msg.role === "assistant" && (
-                <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center shrink-0 mt-1">
-                  <Bot size={18} className="text-indigo-400" />
+                <div className="w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-400/20 flex items-center justify-center shrink-0 mt-1">
+                  <Bot size={16} className="text-violet-300" aria-hidden="true" />
                 </div>
               )}
-              <div className="flex flex-col gap-2 max-w-[85%]">
-                <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+              <div className="flex flex-col gap-2 max-w-[88%] min-w-0">
+                {msg.role === "assistant" && msg.kind === "ai" && (
+                  <div><ProvenanceTag kind="ai" /></div>
+                )}
+                <div className={`rounded-2xl px-4 py-3 text-sm leading-relaxed break-words ${
                   msg.role === "user"
-                    ? "bg-indigo-600 text-white"
-                    : "bg-white/[0.03] border border-white/[0.06] text-slate-200"
+                    ? "bg-indigo-600 text-white whitespace-pre-wrap"
+                    : "bg-white/[0.04] border border-white/[0.07] text-slate-200"
                 }`}>
-                  {msg.content}
+                  {msg.role === "assistant" ? <RichText text={msg.content} /> : msg.content}
                 </div>
-                {msg.role === "assistant" && index > 0 && (
+                {msg.role === "assistant" && msg.kind === "ai" && index > 0 && (
                   <div className="flex items-center gap-2">
                     {!msg.savedToReport ? (
-                      <button onClick={() => saveToReport(index)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-indigo-500/10 hover:border-indigo-500/20 text-slate-500 hover:text-indigo-400 transition-all text-[10px] font-bold">
-                        <FileText size={10} /> Add to PDF Report
+                      <button type="button" onClick={() => saveToReport(index)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] hover:bg-violet-500/10 hover:border-violet-400/25 text-slate-400 hover:text-violet-200 transition-colors text-[11px] font-semibold">
+                        <FileText size={11} aria-hidden="true" /> Add to PDF report
                       </button>
                     ) : (
                       <div className="flex items-center gap-2">
-                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                          <Check size={10} /> Added to PDF
+                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[11px] font-semibold">
+                          <Check size={11} aria-hidden="true" /> Added to PDF
                         </div>
-                        <button onClick={() => removeFromReport(index)}
-                          className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-red-500/20 hover:text-red-400 text-slate-600 text-[10px] transition-all">
-                          <X size={10} /> Remove
+                        <button type="button" onClick={() => removeFromReport(index)}
+                          className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/[0.02] border border-white/[0.06] hover:border-red-500/25 hover:text-red-300 text-slate-500 text-[11px] transition-colors">
+                          <X size={11} aria-hidden="true" /> Remove
                         </button>
                       </div>
                     )}
@@ -410,8 +624,8 @@ function CopilotUI({
                 )}
               </div>
               {msg.role === "user" && (
-                <div className="w-10 h-10 rounded-2xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center shrink-0 mt-1">
-                  <User size={18} className="text-slate-300" />
+                <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.07] flex items-center justify-center shrink-0 mt-1">
+                  <User size={16} className="text-slate-300" aria-hidden="true" />
                 </div>
               )}
             </motion.div>
@@ -419,11 +633,11 @@ function CopilotUI({
         </AnimatePresence>
         {loading && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
-              <Loader2 size={18} className="text-indigo-400 animate-spin" />
+            <div className="w-9 h-9 rounded-xl bg-violet-500/10 border border-violet-400/20 flex items-center justify-center">
+              <Loader2 size={16} className="text-violet-300 animate-spin" aria-hidden="true" />
             </div>
-            <div className="rounded-2xl px-4 py-3 bg-white/[0.03] border border-white/[0.06] text-slate-400 text-sm">
-              Thinking deeply about your business...
+            <div className="rounded-2xl px-4 py-3 bg-white/[0.04] border border-white/[0.07] text-slate-400 text-sm">
+              Generating a response…
             </div>
           </motion.div>
         )}
@@ -431,27 +645,30 @@ function CopilotUI({
       </div>
 
       {/* INPUT */}
-      <div className="p-4 border-t border-white/[0.06]">
+      <div className="p-4 border-t border-white/[0.07]">
         {savedQA.length > 0 && (
-          <div className="mb-3 px-3 py-2 rounded-xl bg-indigo-500/5 border border-indigo-500/10 text-[11px] text-slate-500">
-            💡 <span className="text-indigo-400 font-bold">{savedQA.length} insight{savedQA.length > 1 ? "s" : ""}</span> will be included in your PDF download
+          <div className="mb-3 px-3 py-2 rounded-xl bg-violet-500/5 border border-violet-400/10 text-[11px] text-slate-400">
+            <span className="text-violet-300 font-semibold">{savedQA.length} answer{savedQA.length > 1 ? "s" : ""}</span> will be included in your PDF download
           </div>
         )}
-        <div className="flex items-center gap-3 bg-white/[0.03] border border-white/[0.06] rounded-2xl p-2">
+        <div className="flex items-center gap-3 bg-white/[0.04] border border-white/[0.08] rounded-2xl p-2 focus-within:border-violet-400/40">
           <input
+            ref={inputRef}
             value={message}
             onChange={e => setMessage(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter" && !loading) sendMessage(); }}
+            aria-label="Ask the Copilot a question"
             placeholder="Ask about churn, revenue, retention, or growth..."
-            className="flex-1 bg-transparent outline-none text-sm text-white placeholder:text-slate-600 px-3"
+            className="flex-1 min-w-0 bg-transparent outline-none text-sm text-white placeholder:text-slate-500 px-3"
           />
-          <button onClick={() => sendMessage()} disabled={loading}
-            className="w-12 h-12 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 flex items-center justify-center transition-all">
-            <Send size={16} />
+          <button type="button" onClick={() => sendMessage()} disabled={loading || !message.trim()}
+            aria-label="Send question"
+            className="w-11 h-11 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 flex items-center justify-center transition-colors">
+            <Send size={16} aria-hidden="true" />
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -476,6 +693,7 @@ export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgrade
       report={report}
       onQAUpdate={onQAUpdate}
       onUpgradeClick={onUpgradeClick}
+      listenForAsk
     />
   );
 }

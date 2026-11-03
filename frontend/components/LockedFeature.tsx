@@ -1,5 +1,6 @@
 "use client";
 
+import { useId, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 
 interface LockedFeatureProps {
@@ -7,7 +8,7 @@ interface LockedFeatureProps {
   description: string;
   requiredPlan: "starter" | "pro";
   onUpgrade: () => void;
-  children: React.ReactNode;
+  children: ReactNode;
 }
 
 export default function LockedFeature({
@@ -17,57 +18,86 @@ export default function LockedFeature({
   onUpgrade,
   children,
 }: LockedFeatureProps) {
-  const planColor =
-    requiredPlan === "pro"
-      ? "from-indigo-500/20 to-violet-500/10 border-indigo-500/25"
-      : "from-slate-500/10 to-slate-500/5 border-white/[0.08]";
+  const titleId = useId();
+  const descriptionId = useId();
+  const isPro = requiredPlan === "pro";
+  const planName = isPro ? "Pro" : "Starter";
 
-  const badgeColor =
-    requiredPlan === "pro"
-      ? "bg-indigo-500 text-white"
-      : "bg-white/10 text-slate-300";
+  const planColor = isPro
+    ? "from-indigo-500/20 to-violet-500/10 border-indigo-500/25"
+    : "from-slate-500/10 to-slate-500/5 border-white/[0.08]";
+
+  const badgeColor = isPro
+    ? "bg-indigo-500 text-white"
+    : "bg-white/10 text-slate-200";
 
   return (
-    <div className="relative rounded-2xl overflow-hidden">
-      {/* Blurred content behind */}
-      <div className="pointer-events-none select-none blur-sm opacity-40">
+    <section
+      role="region"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      className="relative isolate overflow-hidden rounded-2xl"
+    >
+      {/*
+        The underlying feature is decorative preview only. It is removed from
+        the accessibility tree and keyboard interaction while the lock overlay
+        is active. Server-side plan checks must still protect the underlying data.
+      */}
+      <div
+        aria-hidden="true"
+        inert
+        className="pointer-events-none select-none blur-sm opacity-40"
+      >
         {children}
       </div>
 
       {/* Lock overlay */}
-      <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#070710]/60 backdrop-blur-[2px] rounded-2xl">
+      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-2xl bg-[#070B14]/70 p-3 backdrop-blur-[2px]">
         <div
-          className={`
-            flex flex-col items-center gap-3 p-6 rounded-2xl
-            bg-gradient-to-br ${planColor} border backdrop-blur-xl
-            max-w-xs text-center mx-4
-          `}
+          className={`mx-4 flex max-w-xs flex-col items-center gap-3 rounded-2xl border bg-gradient-to-br p-6 text-center backdrop-blur-xl ${planColor}`}
         >
-          <div className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center">
-            <Lock size={18} className="text-slate-400" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5">
+            <Lock
+              size={18}
+              className="text-slate-300"
+              aria-hidden="true"
+            />
           </div>
+
           <span
-            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest ${badgeColor}`}
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${badgeColor}`}
           >
-            {requiredPlan === "pro" ? "Pro" : "Starter"} Feature
+            {planName} feature
           </span>
-          <h4 className="text-sm font-black text-white">{title}</h4>
-          <p className="text-[11px] text-slate-400 leading-relaxed">{description}</p>
-          <button
-            onClick={onUpgrade}
-            className={`
-              w-full py-2.5 rounded-xl font-black text-xs transition-all
-              ${
-                requiredPlan === "pro"
-                  ? "bg-indigo-600 hover:bg-indigo-500 text-white"
-                  : "bg-white text-black hover:bg-slate-100"
-              }
-            `}
+
+          <h4 id={titleId} className="text-sm font-bold text-white">
+            {title}
+          </h4>
+
+          <p
+            id={descriptionId}
+            className="text-xs leading-relaxed text-slate-300"
           >
-            Upgrade to {requiredPlan === "pro" ? "Pro" : "Starter"} →
+            {description}
+          </p>
+
+          <p className="text-[11px] text-slate-500">
+            This feature is locked on your current plan.
+          </p>
+
+          <button
+            type="button"
+            onClick={onUpgrade}
+            className={`w-full rounded-xl py-2.5 text-xs font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#070B14] ${
+              isPro
+                ? "bg-indigo-600 text-white hover:bg-indigo-500"
+                : "bg-white text-black hover:bg-slate-100"
+            }`}
+          >
+            Upgrade to {planName}
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
