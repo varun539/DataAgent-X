@@ -21,20 +21,9 @@ module.exports = {
           risk: "#EF4444",
         },
       },
-
       fontFamily: {
-        sans: [
-          "Inter",
-          "ui-sans-serif",
-          "system-ui",
-          "sans-serif",
-        ],
-        display: [
-          "var(--font-syne)",
-          "Inter",
-          "ui-sans-serif",
-          "sans-serif",
-        ],
+        sans: ["var(--font-inter)", "Inter", "ui-sans-serif", "system-ui", "sans-serif"],
+        display: ["var(--font-syne)", "var(--font-inter)", "ui-sans-serif", "sans-serif"],
       },
     },
   },

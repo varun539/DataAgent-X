@@ -58,7 +58,7 @@ function SectionLabel({ children }: { children: ReactNode }) {
 // ─────────────────────────────────────────────
 // EXAMPLE BRIEFING — a labeled illustration, not real data
 // ─────────────────────────────────────────────
-function ExampleBriefing() {
+function ExampleBriefing({ href }: { href: string }) {
   return (
     <div className="ai-panel mx-auto max-w-5xl overflow-hidden rounded-[24px] text-left">
       {/* top bar */}
@@ -139,20 +139,21 @@ function ExampleBriefing() {
             ))}
           </dl>
 
-          <p className="mb-2 mt-6 text-xs font-semibold text-slate-400">Example questions for the Copilot</p>
+          <p className="mb-2 mt-6 text-xs font-semibold text-slate-400">Questions you can ask the Copilot</p>
           <div className="flex flex-col gap-2">
             {[
               "Which customers are at risk of churning?",
               "Where am I losing the most money?",
               "What is my revenue forecast for next week?",
             ].map((q) => (
-              <div
+              <Link
                 key={q}
-                className="inline-flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs text-slate-300"
+                href={href}
+                className="inline-flex items-start gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-slate-200 transition-colors hover:border-violet-400/30 hover:bg-violet-500/10"
               >
                 <Wand2 size={11} className="mt-0.5 shrink-0 text-violet-300" aria-hidden="true" />
                 {q}
-              </div>
+              </Link>
             ))}
           </div>
         </div>
@@ -296,9 +297,9 @@ export default function LandingPage() {
             {...rise(0.06)}
             className="font-display text-5xl md:text-7xl font-bold tracking-tight leading-[1] mb-6"
           >
-            An AI analyst that helps spot
+            An AI analyst that spots
             <br />
-            <span className="text-indigo-400">customers showing churn risk</span>
+            <span className="text-indigo-400">customers about to leave</span>
             <br />
             before they disappear.
           </motion.h1>
@@ -345,7 +346,7 @@ export default function LandingPage() {
 
         {/* EXAMPLE BRIEFING */}
         <section className="mt-16 md:mt-20" aria-label="Example AI briefing">
-          <ExampleBriefing />
+          <ExampleBriefing href={primaryHref} />
           <p className="mt-4 text-center text-xs text-slate-500">
             An illustration of what a briefing looks like. Your own report is built from your store data.
           </p>
@@ -359,8 +360,9 @@ export default function LandingPage() {
               Three layers, each one labeled.
             </h2>
             <p className="text-slate-400 text-base leading-relaxed">
-              Key findings are labeled so you can distinguish what a model
-              predicted, what a rule detected, and what AI explained.
+              Every number and finding in DataAgent X says where it came from,
+              so you always know what a model predicted, what a rule detected,
+              and what AI wrote.
             </p>
           </div>
 
@@ -370,13 +372,13 @@ export default function LandingPage() {
                 kind: "model" as const,
                 icon: <Cpu className="text-cyan-300" size={22} aria-hidden="true" />,
                 title: "Models predict",
-                desc: "Machine-learning models forecast revenue, score customer churn risk, and rank the factors most associated with sales.",
+                desc: "Machine-learning models forecast your next days of revenue, score every customer's churn risk, and rank what drives your sales.",
               },
               {
                 kind: "rule" as const,
                 icon: <ListChecks className="text-amber-300" size={22} aria-hidden="true" />,
                 title: "Rules detect",
-                desc: "Fixed checks flag patterns such as weak repeat purchasing and revenue concentration risk.",
+                desc: "Fixed checks flag silent revenue drains like discount overuse, weak repeat rates, and revenue concentration.",
               },
               {
                 kind: "ai" as const,
@@ -445,7 +447,7 @@ export default function LandingPage() {
                 href={primaryHref}
                 className="px-8 py-4 bg-white text-black rounded-xl font-bold hover:bg-slate-200 transition-colors flex items-center gap-3"
               >
-                {isLoggedIn ? "Go to dashboard" : "Try Free for 7 Days"}
+                Try Free for 7 Days
                 <ArrowRight size={18} aria-hidden="true" />
               </Link>
 
@@ -463,14 +465,14 @@ export default function LandingPage() {
         <section className="mt-24 md:mt-32">
           <div className="max-w-4xl mx-auto rounded-[28px] bg-red-500/5 border border-red-500/15 p-8 md:p-14 text-center">
             <p className="text-red-300 text-xs font-semibold mb-4">
-              The retention blind spot
+              The problem every store has
             </p>
 
             <h2 className="font-display text-3xl md:text-4xl font-bold mb-6 leading-tight">
-              Customer activity can change quietly
+              Your store is losing customers
               <br />
               <span className="text-red-300">
-                before the revenue impact is obvious.
+                and you have no idea it&apos;s happening.
               </span>
             </h2>
 
@@ -544,17 +546,17 @@ export default function LandingPage() {
                 title: "Upload Your Store Data",
                 desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing on Pro.",
                 detail:
-                  "Supports Shopify exports, ecommerce CSVs, customer transaction data, and Pro Shopify integration.",
+                  "Supports: Shopify exports, ecommerce CSVs, customer transaction data, and direct Shopify integration.",
                 color: "from-indigo-500/15 to-indigo-500/[0.03]",
                 border: "border-indigo-500/20",
               },
               {
                 step: "02",
                 icon: <Cpu size={26} className="text-cyan-300" aria-hidden="true" />,
-                title: "Models Analyze Your Data",
-                desc: "Machine-learning analysis identifies forecast patterns and customers with elevated churn risk.",
+                title: "AI Scans Everything",
+                desc: "Our AI reads every order, every customer, every pattern — and flags what needs your attention.",
                 detail:
-                  "AI-generated explanations use the report context to turn findings into plain-English guidance.",
+                  "Machine learning models + GPT-4o insights — all running on your real data",
                 color: "from-cyan-500/15 to-cyan-500/[0.03]",
                 border: "border-cyan-500/20",
               },
@@ -601,8 +603,8 @@ export default function LandingPage() {
             {[
               {
                 icon: <AlertTriangle size={20} className="text-red-300" aria-hidden="true" />,
-                title: "Customers Showing Churn Risk",
-                desc: "See the customers the churn model flags as high risk, with risk scores and inactivity context.",
+                title: "Customers About to Leave",
+                desc: "Every customer gets a risk score. See who's about to disappear before they do.",
               },
               {
                 icon: <TrendingUp size={20} className="text-emerald-300" aria-hidden="true" />,
@@ -719,7 +721,7 @@ export default function LandingPage() {
             <SectionLabel>Pricing</SectionLabel>
 
             <h2 className="font-display text-3xl md:text-4xl font-bold mb-4">
-              Retention can protect the revenue you have already earned.
+              One customer saved pays for months.
             </h2>
 
             <p className="text-slate-400 text-base md:text-lg leading-relaxed">
@@ -859,8 +861,9 @@ export default function LandingPage() {
           <div className="mt-8 max-w-2xl mx-auto flex items-start gap-3 p-6 rounded-2xl bg-emerald-500/5 border border-emerald-500/15">
             <Lightbulb size={18} className="mt-0.5 shrink-0 text-emerald-300" aria-hidden="true" />
             <p className="text-emerald-300 text-sm font-semibold">
-              A timely, relevant follow-up can give a customer a reason to return
-              and help protect the value you have already built.
+              If DataAgent X spots one customer about to leave — and you
+              win them back with a simple email — that one customer could pay
+              for 6 months of Pro.
             </p>
           </div>
         </section>
@@ -873,7 +876,7 @@ export default function LandingPage() {
             <h2 className="font-display text-3xl md:text-5xl font-bold leading-tight mb-5">
               Every day you don&apos;t know
               <br />
-              <span className="text-indigo-400">who may be at risk of leaving</span>
+              <span className="text-indigo-400">who&apos;s about to leave</span>
               {" "}—
               <br />
               your competitor might win them back.
