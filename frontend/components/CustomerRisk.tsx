@@ -1,6 +1,16 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, CircleMinus, Sparkles, TrendingDown } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleMinus,
+  MessageSquare,
+  Sparkles,
+  TrendingDown,
+} from "lucide-react";
+import { useReducedMotion } from "framer-motion";
+import ProvenanceTag from "@/components/ui/ProvenanceTag";
+import { askCopilot } from "@/lib/copilotEvents";
 
 interface RiskCustomer {
   id: string;
@@ -16,6 +26,38 @@ interface RiskComparisonTotals {
   won_back?: number;
 }
 
+// One customer row: id, reason, and the existing risk score (as a % plus a bar).
+function RiskRow({ c, tone }: { c: RiskCustomer; tone: "amber" | "red" }) {
+  const pct = Math.round(c.score * 100);
+  const width = Math.min(100, Math.max(0, pct));
+  const text = tone === "amber" ? "text-amber-300" : "text-red-300";
+  const bar = tone === "amber" ? "bg-amber-400" : "bg-red-400";
+
+  return (
+    <li className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium text-white">{c.id}</p>
+        <p className="break-words text-xs text-slate-400">
+          {c.reason || "Low engagement"}
+          {typeof c.inactive_days === "number"
+            ? ` · Inactive ${c.inactive_days} days`
+            : ""}
+        </p>
+      </div>
+      <div className="w-20 shrink-0 text-right">
+        <p className={`text-sm font-extrabold tabular-nums ${text}`}>{pct}%</p>
+        <div
+          className="mt-1 h-1 overflow-hidden rounded-full bg-white/[0.08]"
+          aria-hidden="true"
+        >
+          <div className={`h-full rounded-full ${bar}`} style={{ width: `${width}%` }} />
+        </div>
+        <p className="mt-0.5 text-[11px] text-slate-500">Risk score</p>
+      </div>
+    </li>
+  );
+}
+
 export default function CustomerRisk({
   customers,
   wonBack = [],
@@ -23,6 +65,7 @@ export default function CustomerRisk({
   stillAtRisk = [],
   totalHighRiskCount,
   comparisonTotals,
+  showAsk = true,
 }: {
   customers: RiskCustomer[];
   wonBack?: RiskCustomer[];
@@ -30,7 +73,11 @@ export default function CustomerRisk({
   stillAtRisk?: RiskCustomer[];
   totalHighRiskCount?: number;
   comparisonTotals?: RiskComparisonTotals;
+  /** Hide the "Ask the Copilot" button on pages that have no Copilot. */
+  showAsk?: boolean;
 }) {
+  const reduce = useReducedMotion();
+
   const toCount = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) && value >= 0
       ? Math.floor(value)
@@ -68,122 +115,99 @@ export default function CustomerRisk({
     : toCount(totalHighRiskCount, customers?.length || 0);
 
   return (
-    <div className="bg-white/[0.03] border border-red-500/10 rounded-2xl p-6">
-
+    <section
+      aria-label="Customers at risk of leaving"
+      className="rounded-2xl border border-red-500/15 bg-[#0E1424] p-6"
+    >
       {/* Header */}
-      <div className="flex items-center gap-2 mb-6">
-        <AlertTriangle size={18} className="text-red-400" />
-        <h3 className="text-lg font-bold text-white">
-          Customers About to Leave
-        </h3>
-        <span className="ml-auto text-xs text-slate-500">
+      <div className="flex flex-wrap items-center gap-2">
+        <AlertTriangle size={18} className="text-red-400" aria-hidden="true" />
+        <h3 className="text-lg font-bold text-white">Customers at risk of leaving</h3>
+        <ProvenanceTag kind="model" />
+        <span className="ml-auto text-sm tabular-nums text-slate-400">
           {totalAtRisk} flagged
         </span>
       </div>
+      <p className="mb-5 mt-1 text-xs text-slate-500">
+        {hasComparison
+          ? "Compared with your previous report."
+          : "First report, so there is nothing to compare against yet."}
+      </p>
 
       {/* ── COMPARISON MODE (after 2nd upload) ── */}
       {hasComparison ? (
         <div className="space-y-4">
 
-          {/* Previously high-risk, not currently flagged section */}
-          {visibleWonBack.length > 0 && (
-            <div className="p-4 rounded-xl bg-slate-500/10 border border-slate-500/20">
-              <div className="flex items-center gap-2 mb-3">
-                <CircleMinus size={14} className="text-slate-300" />
-                <p className="text-slate-300 text-xs font-black uppercase tracking-widest">
-                  Not Currently Flagged as High Risk ({wonBackCount})
-                </p>
+          {/* Newly flagged: most urgent, shown first */}
+          {visibleNewlyAtRisk.length > 0 && (
+            <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.07] p-4">
+              <div className="mb-3 flex items-center gap-2">
+                <Sparkles size={14} className="text-amber-300" aria-hidden="true" />
+                <h4 className="text-sm font-semibold text-amber-200">
+                  Newly flagged ({newlyAtRiskCount})
+                </h4>
               </div>
-              <div className="space-y-2">
+              <ul className="space-y-2">
+                {visibleNewlyAtRisk.map((c, i) => (
+                  <RiskRow key={`${c.id}-${i}`} c={c} tone="amber" />
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Still at risk */}
+          {visibleStillAtRisk.length > 0 && (
+            <div className="rounded-xl border border-red-500/20 bg-red-500/[0.07] p-4">
+              <div className="mb-3 flex items-center gap-2">
+                <TrendingDown size={14} className="text-red-300" aria-hidden="true" />
+                <h4 className="text-sm font-semibold text-red-200">
+                  Still at risk ({stillAtRiskCount})
+                </h4>
+              </div>
+              <ul className="space-y-2">
+                {visibleStillAtRisk.map((c, i) => (
+                  <RiskRow key={`${c.id}-${i}`} c={c} tone="red" />
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Previously high-risk, not currently flagged */}
+          {visibleWonBack.length > 0 && (
+            <div className="rounded-xl border border-slate-500/20 bg-slate-500/[0.08] p-4">
+              <div className="mb-3 flex items-center gap-2">
+                <CircleMinus size={14} className="text-slate-300" aria-hidden="true" />
+                <h4 className="text-sm font-semibold text-slate-200">
+                  Not currently flagged as high risk ({wonBackCount})
+                </h4>
+              </div>
+              <ul className="divide-y divide-white/[0.06]">
                 {visibleWonBack.map((c, i) => (
-                  <div key={i} className="flex items-center justify-between py-2 border-b border-white/[0.06] last:border-0">
+                  <li
+                    key={`${c.id}-${i}`}
+                    className="flex items-center justify-between gap-4 py-2"
+                  >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-white truncate">{c.id}</p>
-                      <p className="text-[10px] text-slate-400">
+                      <p className="truncate text-sm font-medium text-white">{c.id}</p>
+                      <p className="text-xs text-slate-400">
                         Was flagged before; not listed as high-risk in this report
                       </p>
                     </div>
-                    <span className="text-slate-300 text-xs font-black ml-4 shrink-0">
+                    <span className="ml-4 shrink-0 text-xs font-semibold text-slate-300">
                       Not flagged
                     </span>
-                  </div>
+                  </li>
                 ))}
-              </div>
-            </div>
-          )}
-
-          {/* Newly At Risk Section */}
-          {visibleNewlyAtRisk.length > 0 && (
-            <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
-              <div className="flex items-center gap-2 mb-3">
-                <Sparkles size={14} className="text-amber-400" />
-                <p className="text-amber-400 text-xs font-black uppercase tracking-widest">
-                  Newly Flagged ({newlyAtRiskCount})
-                </p>
-              </div>
-              <div className="space-y-2">
-                {visibleNewlyAtRisk.map((c, i) => (
-                  <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-white truncate">{c.id}</p>
-                      <p className="text-[10px] text-slate-500 break-words overflow-hidden">
-                        {c.reason || "Low engagement"}
-                        {typeof c.inactive_days === "number"
-                          ? ` • Inactive ${c.inactive_days} days`
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0 ml-4">
-                      <p className="text-sm font-black text-amber-400">
-                        {Math.round(c.score * 100)}%
-                      </p>
-                      <p className="text-[9px] text-slate-600 uppercase font-bold">Risk</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Still At Risk Section */}
-          {visibleStillAtRisk.length > 0 && (
-            <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20">
-              <div className="flex items-center gap-2 mb-3">
-                <TrendingDown size={14} className="text-red-400" />
-                <p className="text-red-400 text-xs font-black uppercase tracking-widest">
-                  Still At Risk ({stillAtRiskCount})
-                </p>
-              </div>
-              <div className="space-y-2">
-                {visibleStillAtRisk.map((c, i) => (
-                  <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-white truncate">{c.id}</p>
-                      <p className="text-[10px] text-slate-500 break-words overflow-hidden">
-                        {c.reason || "Low engagement"}
-                        {typeof c.inactive_days === "number"
-                          ? ` • Inactive ${c.inactive_days} days`
-                          : ""}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0 ml-4">
-                      <p className="text-sm font-black text-red-400">
-                        {Math.round(c.score * 100)}%
-                      </p>
-                      <p className="text-[9px] text-slate-600 uppercase font-bold">Risk</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              </ul>
             </div>
           )}
 
           {/* All good state */}
           {visibleWonBack.length > 0 && newlyAtRiskCount === 0 && stillAtRiskCount === 0 && (
-            <div className="text-center py-6">
-              <CheckCircle2 size={32} className="text-emerald-400 mx-auto mb-3" />
-              <p className="text-emerald-400 font-bold text-sm">No customers at risk!</p>
-              <p className="text-slate-600 text-xs mt-1">Your retention strategy is working 🎉</p>
+            <div className="py-6 text-center">
+              <CheckCircle2 size={32} className="mx-auto mb-3 text-emerald-400" aria-hidden="true" />
+              <p className="text-sm font-bold text-emerald-300">No customers at risk</p>
+              <p className="mt-1 text-xs text-slate-500">Every previously flagged customer is clear in this report.</p>
             </div>
           )}
 
@@ -191,34 +215,39 @@ export default function CustomerRisk({
       ) : (
 
         /* ── FLAT LIST MODE (first upload) ── */
-        <div className="space-y-2">
+        <div>
           {visibleCustomers.length > 0 ? (
-            visibleCustomers.map((c, i) => (
-              <div key={i} className="flex items-center justify-between p-3 rounded-xl bg-white/[0.02] border border-white/[0.05]">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-white truncate">{c.id}</p>
-                  <p className="text-[10px] text-slate-500 break-words overflow-hidden">
-                    {c.reason || "Low engagement"}
-                    {typeof c.inactive_days === "number"
-                      ? ` • Inactive ${c.inactive_days} days`
-                      : ""}
-                  </p>
-                </div>
-                <div className="text-right shrink-0 ml-4">
-                  <p className="text-sm font-black text-red-400">
-                    {Math.round(c.score * 100)}%
-                  </p>
-                  <p className="text-[9px] text-slate-600 uppercase font-bold">Risk</p>
-                </div>
-              </div>
-            ))
+            <ul className="space-y-2">
+              {visibleCustomers.map((c, i) => (
+                <RiskRow key={`${c.id}-${i}`} c={c} tone="red" />
+              ))}
+            </ul>
           ) : (
-            <p className="text-sm text-slate-600 text-center py-8">
+            <p className="py-8 text-center text-sm text-slate-500">
               No high-risk customers detected
             </p>
           )}
         </div>
       )}
-    </div>
+
+      {showAsk && totalAtRisk > 0 && (
+        <div className="mt-5 flex justify-end border-t border-white/[0.06] pt-4">
+          <button
+            type="button"
+            onClick={() =>
+              askCopilot(
+                "Which of my at-risk customers should I contact first, and what should I say to them?",
+                "ai-copilot",
+                !reduce
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-violet-300 transition-colors hover:bg-violet-500/10"
+          >
+            <MessageSquare size={12} aria-hidden="true" />
+            Ask the Copilot who to contact first
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

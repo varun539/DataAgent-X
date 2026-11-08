@@ -59,6 +59,15 @@ interface RiskComparisonTotals {
   won_back?: number;
 }
 
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function toSafeCount(value: unknown, fallback = 0): number {
+  return Math.max(0, Math.floor(toFiniteNumber(value, fallback)));
+}
+
 function getUnknownErrorStatus(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("status" in error)) {
     return undefined;
@@ -269,24 +278,32 @@ function GrowthDrivers({ features }: { features: AnalysisResult["feature_importa
       <div className="flex items-center justify-between mb-5">
         <div>
           <h3 className="text-base font-bold text-white">Growth Drivers</h3>
-          <p className="text-[11px] text-slate-500 mt-0.5">Top factors controlling revenue</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Features with the strongest model importance</p>
         </div>
         <Badge color="indigo">Model-ranked</Badge>
       </div>
       <div className="space-y-4">
         {items.map((item, i) => {
-          const name = Array.isArray(item) ? item[0] : item?.feature || "Unknown";
-          const val  = Array.isArray(item) ? Number(item[1]) : Number(item?.importance || 0);
-          const pct  = Math.min(val * 100, 100);
+          const rawName = Array.isArray(item) ? item[0] : item?.feature || "Unknown";
+          const name = String(rawName || "Unknown");
+          const rawImportance = Array.isArray(item)
+            ? Number(item[1])
+            : Number(item?.importance ?? 0);
+          const pct = Number.isFinite(rawImportance)
+            ? Math.min(100, Math.max(0, rawImportance * 100))
+            : null;
+
+          if (pct === null) return null;
+
           return (
-            <div key={i}>
+            <div key={`${name}-${i}`}>
               <div className="flex justify-between items-center mb-1.5">
                 <span className="text-[12px] text-slate-300 font-medium capitalize">
                   {name.replace(/_/g, " ")}
                 </span>
                 <span className="text-[12px] font-black text-white tabular-nums">{pct.toFixed(1)}%</span>
               </div>
-              <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
+              <div className="h-1.5 bg-white/5 rounded-full overflow-hidden" aria-hidden="true">
                 <motion.div
                   initial={{ width: 0 }}
                   animate={{ width: `${pct}%` }}
@@ -504,21 +521,35 @@ export default function Dashboard() {
   const hasConnectedStore = stores.length > 0;
 
   // Derived KPIs
-  const healthScore      = Number(selectedReport?.customer_health_score ?? selectedReport?.retention_metrics?.customer_health_score ?? 0);
-  const repeatRate       = Number(selectedReport?.repeat_customer_rate  ?? selectedReport?.retention_metrics?.repeat_customer_rate  ?? 0);
-  const churnRisk        = Number(selectedReport?.predicted_churn_risk  ?? 0);
-  const riskCount = Number(
-    selectedReport?.customers?.total_high_risk ??
-    selectedReport?.retention_metrics?.high_risk_customers ??
-    selectedReport?.customer_segments?.risky?.length ??
-    0
+  const healthScore = toFiniteNumber(
+    selectedReport?.customer_health_score ??
+      selectedReport?.retention_metrics?.customer_health_score,
   );
-  const forecastGrowth   = Number(selectedReport?.forecast_growth ?? 0);
-  const forecastConf     = selectedReport?.forecast_confidence ?? "medium";
+  const repeatRate = toFiniteNumber(
+    selectedReport?.repeat_customer_rate ??
+      selectedReport?.retention_metrics?.repeat_customer_rate,
+  );
+  const churnRisk = toFiniteNumber(selectedReport?.predicted_churn_risk);
+  const riskCount = toSafeCount(
+    selectedReport?.customers?.total_high_risk ??
+      selectedReport?.retention_metrics?.high_risk_customers ??
+      selectedReport?.customer_segments?.risky?.length,
+  );
+  const forecastGrowth = toFiniteNumber(selectedReport?.forecast_growth);
+  const rawForecastConfidence = selectedReport?.forecast_confidence;
+  const forecastConf =
+    rawForecastConfidence === "high" ||
+    rawForecastConfidence === "medium" ||
+    rawForecastConfidence === "low"
+      ? rawForecastConfidence
+      : "medium";
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
-  const currency = selectedReport?.revenue?.currency || selectedReport?.currency || "$";
+  const currency =
+    selectedReport?.revenue?.currency?.trim() ||
+    selectedReport?.currency?.trim() ||
+    "$";
   const [savedQA, setSavedQA] = useState<{question: string; answer: string}[]>([]);
   const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null);
   const [trialEndsAt, setTrialEndsAt] = useState<string | null>(null);
@@ -1138,6 +1169,7 @@ export default function Dashboard() {
     setReportsLoading(true);
     setSelectedReport(null);
     setComparisonReport(null);
+    setSavedQA([]);
     setReportOpenError("");
 
     // Billing initialization remains best-effort. Reuse the authenticated
@@ -1218,6 +1250,14 @@ export default function Dashboard() {
     }
 
     setNewAnalysisMode(false);
+
+    // Saved Copilot answers belong to one report only. Prevent them from
+    // being attached to a different report during a report switch.
+    const isSameReport =
+      selectedReport?.id === reportId ||
+      selectedReport?.session_id === reportId;
+    if (!isSameReport) setSavedQA([]);
+
     const requestId = ++openReportRequestIdRef.current;
 
     openReportAbortRef.current?.abort();
@@ -1247,13 +1287,13 @@ export default function Dashboard() {
 
       setSelectedReport(current);
 
-      if (current?.plan && current.plan !== "trial") {
-        setUserPlan(current.plan);
-      }
-      if (current?.plan_features) {
-      }
-
-      const prev = listForComparison[currentIndex + 1];
+      // The usage endpoint is the authoritative source for the active plan.
+      // Do not overwrite it with potentially stale plan metadata on a report.
+      // If the report is not in the current sidebar list, there is no
+      // reliable previous report to compare against. Do not accidentally
+      // compare it with the first (usually newest) report.
+      const prev =
+        currentIndex >= 0 ? listForComparison[currentIndex + 1] : undefined;
 
       if (prev?.id) {
         const previous = await _fetchReport(prev.id, controller.signal);
@@ -1940,6 +1980,7 @@ export default function Dashboard() {
                   setNewAnalysisMode(true);
                   setSelectedReport(null);
                   setComparisonReport(null);
+                  setSavedQA([]);
                   setReportOpenError("");
                   setFile(null);
                   if (fileInputRef.current) fileInputRef.current.value = "";
@@ -2188,7 +2229,7 @@ export default function Dashboard() {
                     label: "High-risk customers",
                     value: String(riskCount),
                     hint: `${churnRisk}% predicted churn risk`,
-                    tone: riskCount > 0 ? "warn" : "good",
+                    tone: riskCount > 0 ? "risk" : "good",
                   },
                   {
                     label: "Revenue forecast",
@@ -2225,11 +2266,12 @@ export default function Dashboard() {
                 <KpiCard
                   label="7-Day Forecast"
                   value={
-                    selectedReport.forecast
+                    selectedReport.forecast?.some((value) => Number.isFinite(value))
                       ? selectedReport.forecast
+                          .filter((value) => Number.isFinite(value))
                           .reduce((a: number, b: number) => a + b, 0)
                           .toFixed(2)
-                      : selectedReport.monthly_revenue_forecast || 0
+                      : toFiniteNumber(selectedReport.monthly_revenue_forecast)
                   }
                   prefix={currency}
                   sublabel={`~${currency}${(
@@ -2237,7 +2279,7 @@ export default function Dashboard() {
                   ).toLocaleString()} monthly run rate`}
                   icon={TrendingUp}
                   accentColor="text-emerald-400"
-                  trend={forecastGrowth > 0 ? "up" : "neutral"}
+                  trend={forecastGrowth > 0 ? "up" : forecastGrowth < 0 ? "down" : "neutral"}
                 /> 
                 <KpiCard
                   label="Avg Order Value"
@@ -2335,7 +2377,7 @@ export default function Dashboard() {
               {/* 8. AI Copilot */}
               <div id="ai-copilot" className="scroll-mt-24" />
               <AICopilot
-                key={selectedReport?.session_id}
+                key={selectedReport.session_id || selectedReport.id || "selected-report"}
                 report={selectedReport}
                 plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}

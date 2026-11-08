@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
@@ -47,7 +47,7 @@ function PricingFeature({ text }: { text: string }) {
   );
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
+function SectionLabel({ children }: { children: ReactNode }) {
   return (
     <p className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-4 py-1.5 text-xs font-semibold text-indigo-300 mb-5">
       {children}
@@ -99,11 +99,11 @@ function ExampleBriefing({ href }: { href: string }) {
               <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm font-semibold text-white">Discount dependency</p>
+                  <p className="text-sm font-semibold text-white">Revenue concentration risk</p>
                   <ProvenanceTag kind="rule" />
                 </div>
                 <p className="mt-1 text-sm text-slate-300">
-                  Heavy reliance on discounts detected across 40% of orders.
+                  A small group of customers accounts for a notable share of identified revenue.
                 </p>
               </div>
             </li>
@@ -172,34 +172,57 @@ export default function LandingPage() {
   const [userId, setUserId] = useState("");
 
   useEffect(() => {
-    // Capture referral code using first-touch attribution.
-    // Never overwrite an existing referral code.
-    const params = new URLSearchParams(window.location.search);
-    const referralCode = params.get("ref")?.trim().toUpperCase();
+    let active = true;
 
-    if (referralCode && !localStorage.getItem("dax_referral_code")) {
-      localStorage.setItem("dax_referral_code", referralCode);
-    }
-
-    supabase.auth.getSession().then(({ data }) => {
-      setIsLoggedIn(!!data.session);
-      setUserId(data.session?.user.id || "");
-      setCheckingAuth(false);
-    });
-
+    // ReferralCapture in the root layout validates referral codes and persists
+    // them (including the OAuth callback cookie). Avoid storing an unvalidated
+    // duplicate value here.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (session && event === "SIGNED_IN") {
+      if (!active) return;
+
+      if (session) {
         setIsLoggedIn(true);
         setUserId(session.user.id);
-        router.push("/dashboard");
-      } else if (!session) {
+        if (event === "SIGNED_IN") {
+          router.push("/dashboard");
+        }
+      } else {
         setIsLoggedIn(false);
+        setUserId("");
+        setShowUpgrade(false);
       }
     });
 
-    return () => subscription.unsubscribe();
+    const checkSession = async () => {
+      try {
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
+
+        if (error) throw error;
+        if (!active) return;
+
+        setIsLoggedIn(Boolean(session));
+        setUserId(session?.user.id || "");
+      } catch (error) {
+        console.warn("Unable to check the current session:", error);
+        if (!active) return;
+        setIsLoggedIn(false);
+        setUserId("");
+      } finally {
+        if (active) setCheckingAuth(false);
+      }
+    };
+
+    void checkSession();
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, [router]);
 
   const handlePricingClick = () => {
@@ -231,7 +254,7 @@ export default function LandingPage() {
       <div className="fixed bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-violet-600/8 blur-[120px] rounded-full pointer-events-none" />
 
       {/* NAV */}
-      <nav className="flex items-center justify-between px-6 md:px-8 py-6 max-w-7xl mx-auto relative z-20">
+      <nav aria-label="Primary navigation" className="flex items-center justify-between px-6 md:px-8 py-6 max-w-7xl mx-auto relative z-20">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/20">
             <Sparkles size={20} aria-hidden="true" />
@@ -278,17 +301,16 @@ export default function LandingPage() {
             <br />
             <span className="text-indigo-400">customers about to leave</span>
             <br />
-            before they do.
+            before they disappear.
           </motion.h1>
 
           <motion.p
             {...rise(0.12)}
             className="text-lg md:text-xl text-slate-300 max-w-3xl mx-auto leading-relaxed mb-4"
           >
-            DataAgent X scans your store and tells you exactly which
-            customers are quietly disappearing, where your revenue is
-            leaking, and what to do about it — in plain English. No data
-            team needed.
+            DataAgent X analyzes your customer and order data to surface
+            elevated churn risk, potential revenue leaks, and practical next
+            steps — explained in plain English. No data team needed.
           </motion.p>
 
           <p className="text-sm text-slate-500 mb-10">
@@ -455,11 +477,9 @@ export default function LandingPage() {
             </h2>
 
             <p className="text-slate-400 text-base md:text-lg leading-relaxed max-w-2xl mx-auto">
-              The average store loses{" "}
-              <strong className="text-white">$3 out of every $10</strong> in
-              revenue to customers who quietly stop buying. No complaint. No
-              warning. They just disappear — and you only notice months later
-              when revenue drops.
+              When repeat buyers quietly stop ordering, the impact can build
+              before it becomes obvious in a store&apos;s top-line revenue. Customer
+              and order signals can help you investigate that change earlier.
             </p>
 
             <div className="mt-8 grid md:grid-cols-3 gap-4 text-left">
@@ -472,12 +492,12 @@ export default function LandingPage() {
                 {
                   icon: <TrendingDown size={20} className="text-red-300" aria-hidden="true" />,
                   title: "Revenue drops slowly",
-                  desc: "You notice it weeks later when it's already too late to act.",
+                  desc: "The change may only become clear after order activity has already slowed.",
                 },
                 {
                   icon: <Wallet size={20} className="text-red-300" aria-hidden="true" />,
                   title: "You spend on ads instead",
-                  desc: "Getting new customers costs 5x more than keeping existing ones.",
+                  desc: "You may be spending to replace buyers who could have returned with the right follow-up.",
                 },
               ].map((item, i) => (
                 <div
@@ -511,8 +531,8 @@ export default function LandingPage() {
             </h2>
 
             <p className="text-slate-400 text-base leading-relaxed">
-              No setup. No technical knowledge needed. Just upload your data
-              and get answers instantly.
+              No complex setup. Upload a CSV or connect an eligible Shopify
+              store, then explore the findings in your report.
             </p>
           </div>
 
@@ -524,7 +544,7 @@ export default function LandingPage() {
                 step: "01",
                 icon: <Upload size={26} className="text-indigo-300" aria-hidden="true" />,
                 title: "Upload Your Store Data",
-                desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing. Takes less than 60 seconds.",
+                desc: "Upload customer, order, or revenue data as a CSV — or connect Shopify for automatic syncing on Pro.",
                 detail:
                   "Supports: Shopify exports, ecommerce CSVs, customer transaction data, and direct Shopify integration.",
                 color: "from-indigo-500/15 to-indigo-500/[0.03]",
@@ -544,7 +564,7 @@ export default function LandingPage() {
                 step: "03",
                 icon: <BarChart3 size={26} className="text-emerald-300" aria-hidden="true" />,
                 title: "Get Clear Answers",
-                desc: "See which customers are about to leave, where money is leaking, and exactly what to do next.",
+                desc: "Review customers flagged for churn risk, revenue-risk signals, and practical next steps.",
                 detail:
                   "Plain English report — no jargon, no confusing charts, just actions",
                 color: "from-emerald-500/15 to-emerald-500/[0.03]",
@@ -594,17 +614,17 @@ export default function LandingPage() {
               {
                 icon: <Crown size={20} className="text-amber-300" aria-hidden="true" />,
                 title: "Your Most Valuable Customers",
-                desc: "See who your top buyers are, ranked by total spend and loyalty.",
+                desc: "See top buyers ranked using customer spending and order activity.",
               },
               {
                 icon: <Search size={20} className="text-amber-300" aria-hidden="true" />,
                 title: "Where Money Is Leaking",
-                desc: "Find the silent revenue drains — discount overuse, weak repeat rates, concentration risk.",
+                desc: "Review rule-detected signals such as weak repeat purchasing and revenue concentration risk.",
               },
               {
                 icon: <MessageSquare size={20} className="text-violet-300" aria-hidden="true" />,
                 title: "Ask Anything About Your Store",
-                desc: "Type any question in plain English and get an instant data-backed answer.",
+                desc: "Ask questions in plain English and get answers grounded in your report context.",
               },
               {
                 icon: <FileText size={20} className="text-indigo-300" aria-hidden="true" />,
@@ -652,27 +672,27 @@ export default function LandingPage() {
               {
                 icon: <Users className="text-red-300" size={24} aria-hidden="true" />,
                 title: "Customers About to Leave",
-                desc: "AI flags every customer who shows signs of leaving — with exact days since last order and risk score.",
+                desc: "The churn model flags high-risk customers and shows available inactivity details and risk scores.",
               },
               {
                 icon: <ShieldAlert className="text-amber-300" size={24} aria-hidden="true" />,
                 title: "Money Leak Detection",
-                desc: "Find where your revenue silently disappears — discount dependency, weak retention, revenue concentration.",
+                desc: "Review rule-detected signals such as weak repeat purchasing and revenue concentration risk.",
               },
               {
                 icon: <Crown className="text-amber-300" size={24} aria-hidden="true" />,
                 title: "VIP Customer Tracking",
-                desc: "Your top buyers ranked by lifetime value. Know who to protect, reward, and never lose.",
+                desc: "See top buyers ranked using customer spend and order activity from your report.",
               },
               {
                 icon: <Sparkles className="text-violet-300" size={24} aria-hidden="true" />,
                 title: "AI Business Copilot",
-                desc: "Ask anything — 'Which product drives most revenue?' — and get an instant answer based on your real data.",
+                desc: "Ask questions in plain English and get answers grounded in the selected report context.",
               },
               {
                 icon: <Store className="text-emerald-300" size={24} aria-hidden="true" />,
                 title: "Shopify Auto-Sync",
-                desc: "Connect your Shopify store once and DataAgent X syncs automatically every week. Always up to date.",
+                desc: "Connect an eligible Pro Shopify store for automatic weekly syncing.",
               },
             ].map((item, i) => (
               <div
@@ -727,23 +747,23 @@ export default function LandingPage() {
 
               <ul className="space-y-3 text-sm text-slate-400 mb-8 flex-1">
                 {[
-                  "7 days full Pro access",
-                  "All features unlocked",
-                  "No credit card needed",
-                  "20 analyses during trial",
+                  "7 days of Pro-level CSV analysis access",
+                  "20 analyses during the trial",
                   "AI Business Copilot",
                   "VIP customer tracking",
+                  "Money Leak detection",
                   "PDF export",
+                  "No credit card required",
                 ].map((f) => (
                   <PricingFeature key={f} text={f} />
                 ))}
               </ul>
 
               <Link
-                href="/login"
+                href={primaryHref}
                 className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm text-center transition-colors"
               >
-                Start Free Trial →
+                {isLoggedIn ? "Go to dashboard →" : "Start Free Trial →"}
               </Link>
             </div>
 
@@ -822,8 +842,6 @@ export default function LandingPage() {
                   "Money leak detection",
                   "Weekly AI email digest",
                   "PDF export",
-                  "Priority AI processing",
-                  "Priority support",
                 ].map((f) => (
                   <PricingFeature key={f} text={f} />
                 ))}
@@ -865,8 +883,8 @@ export default function LandingPage() {
             </h2>
 
             <p className="text-slate-400 text-base md:text-lg max-w-2xl mx-auto leading-relaxed mb-8">
-              Try DataAgent X free for 7 days. Full access to everything. No
-              credit card. See your store in a completely different way.
+              Try DataAgent X free for 7 days with core Pro features for CSV
+              analysis. No credit card required. See your store data more clearly.
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
