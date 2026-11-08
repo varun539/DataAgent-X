@@ -50,6 +50,14 @@ interface CopilotReport {
   total_orders?: number;
   total_customers?: number;
   high_risk_customers?: unknown;
+  risk_comparison_totals?: {
+    newly_at_risk?: number;
+    still_at_risk?: number;
+    won_back?: number;
+  };
+  retention_metrics?: {
+    high_risk_customers?: number;
+  };
   currency?: string;
   customers?: {
     total_high_risk?: number;
@@ -78,6 +86,16 @@ interface CopilotReport {
   industry?: string;
   ai_summary?: string;
   insights?: unknown[];
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return value;
+}
+
+function nonNegativeCount(value: unknown): number | undefined {
+  const number = finiteNumber(value);
+  return number === undefined ? undefined : Math.max(0, Math.trunc(number));
 }
 
 // ─────────────────────────────────────────────
@@ -350,12 +368,21 @@ function CopilotUI({
       const products =
         report?.product_breakdown || report?.revenue?.product_breakdown || [];
       const currency = report?.revenue?.currency || report?.currency || "$";
-      const highRiskCustomers =
-        report?.high_risk_customers ??
-        report?.customers?.total_high_risk ??
-        report?.customers?.high_risk_customers ??
-        report?.customer_segments?.risky?.length ??
-        0;
+      const totalHighRiskCustomers =
+        nonNegativeCount(report?.customers?.total_high_risk) ??
+        nonNegativeCount(report?.retention_metrics?.high_risk_customers) ??
+        nonNegativeCount(report?.high_risk_customers);
+      const legacyRiskySample = report?.customer_segments?.risky;
+      const highRiskCustomerSample = Array.isArray(
+        report?.customers?.high_risk_customers
+      )
+        ? report.customers.high_risk_customers
+        : Array.isArray(report?.high_risk_customers)
+          ? report.high_risk_customers
+          : Array.isArray(legacyRiskySample)
+            ? legacyRiskySample
+            : [];
+      const comparisonTotals = report?.risk_comparison_totals;
 
       setMessages(updatedMessages);
       setMessage("");
@@ -379,7 +406,14 @@ function CopilotUI({
               total_revenue:            report?.total_revenue,
               total_orders:             report?.total_orders,
               total_customers:          report?.total_customers,
-              high_risk_customers:      highRiskCustomers,
+              total_high_risk_customers: totalHighRiskCustomers,
+              newly_at_risk_count:      nonNegativeCount(comparisonTotals?.newly_at_risk),
+              still_at_risk_count:      nonNegativeCount(comparisonTotals?.still_at_risk),
+              won_back_count:            nonNegativeCount(comparisonTotals?.won_back),
+              high_risk_customer_sample: highRiskCustomerSample,
+              high_risk_customer_sample_size: highRiskCustomerSample.length,
+              // Legacy name retained for older backend/context consumers.
+              high_risk_customers:      totalHighRiskCustomers,
               currency,
               growth_drivers:           report?.feature_importance || [],
               product_breakdown:        products,

@@ -7,9 +7,38 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
+import re
 
 logger = logging.getLogger("dataagentx.agent")
+
+
+def _safe_count(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?\d+", value.strip()):
+            return None
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    try:
+        if not math.isfinite(value) or value != int(value):
+            return None
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(0, number)
+
+
+def _safe_sample(value) -> list:
+    if not isinstance(value, list):
+        return []
+    return [record for record in value if isinstance(record, dict)][:10]
 
 
 def _build_system_prompt(
@@ -30,6 +59,12 @@ YOUR JOB:
 - Never make up numbers — only use what's in the context
 - If data for a specific question isn't available, say so honestly and give general advice
 - Be concise but insightful (3-5 sentences max per answer)
+- When asked for the total number of high-risk customers, use total_high_risk_customers.
+- Never infer the total high-risk count from the number of customer records in a sample.
+- If detailed high-risk customer records are requested, explain that only the limited sample is included.
+- Distinguish total currently at-risk customers from newly flagged customers.
+- Never invent missing comparison statistics.
+- Never claim to have inspected all customer records when only a sample was provided.
 
 TONE: Direct, confident, data-driven. No fluff.
 
@@ -71,16 +106,68 @@ ALWAYS state the timeframe clearly in your answer.
         try:
             # Extract all useful fields
             m = metrics if isinstance(metrics, dict) else {}
+            customers = m.get("customers") if isinstance(m.get("customers"), dict) else {}
+            retention_metrics = (
+                m.get("retention_metrics")
+                if isinstance(m.get("retention_metrics"), dict)
+                else {}
+            )
+            total_high_risk_customers = (
+                _safe_count(m.get("total_high_risk_customers"))
+                if m.get("total_high_risk_customers") is not None
+                else None
+            )
+            if total_high_risk_customers is None:
+                total_high_risk_customers = _safe_count(customers.get("total_high_risk"))
+            if total_high_risk_customers is None:
+                total_high_risk_customers = _safe_count(
+                    retention_metrics.get("high_risk_customers")
+                )
+            if total_high_risk_customers is None:
+                legacy_high_risk = m.get("high_risk_customers")
+                if not isinstance(legacy_high_risk, (list, dict, tuple)):
+                    total_high_risk_customers = _safe_count(legacy_high_risk)
+
+            high_risk_customer_sample = _safe_sample(
+                m.get("high_risk_customer_sample")
+            )
+            if not high_risk_customer_sample:
+                high_risk_customer_sample = _safe_sample(
+                    customers.get("high_risk_customers")
+                )
+            sample_size = len(high_risk_customer_sample)
+
+            risk_comparison_totals = (
+                m.get("risk_comparison_totals")
+                if isinstance(m.get("risk_comparison_totals"), dict)
+                else {}
+            )
+
+            def comparison_count(name: str) -> int | None:
+                explicit = _safe_count(m.get(name))
+                if explicit is not None:
+                    return explicit
+                return _safe_count(risk_comparison_totals.get(name.removesuffix("_count")))
+
+            comparison_counts = {
+                "newly_at_risk_count": comparison_count("newly_at_risk_count"),
+                "still_at_risk_count": comparison_count("still_at_risk_count"),
+                "won_back_count": comparison_count("won_back_count"),
+            }
             kpis = {
                 "revenue_forecast":      m.get("monthly_revenue_forecast") or m.get("revenue_forecast"),
                 "average_order_value":   m.get("average_order_value") or m.get("aov"),
+                "predicted_churn_risk":  m.get("predicted_churn_risk"),
                 "churn_risk_pct":        m.get("predicted_churn_risk") or m.get("churn_risk"),
                 "repeat_customer_rate":  m.get("repeat_customer_rate"),
                 "customer_health_score": m.get("customer_health_score"),
                 "total_revenue":         m.get("total_revenue"),
                 "total_orders":          m.get("total_orders"),
                 "total_customers":       m.get("total_customers"),
-                "high_risk_customers":   m.get("high_risk_customers"),
+                "total_high_risk_customers": total_high_risk_customers,
+                "high_risk_customer_sample": high_risk_customer_sample,
+                "high_risk_customer_sample_size": sample_size,
+                "high_risk_customer_sample_scope": "limited_top_records_sample",
                 "currency":              m.get("currency", "$"),
                 "top_revenue_driver":    m.get("top_driver") or m.get("top_revenue_driver"),
 
@@ -96,6 +183,10 @@ ALWAYS state the timeframe clearly in your answer.
                     for p in (m.get("product_breakdown") or [])[:5]
                 ],
             }
+            kpis.update({
+                key: value for key, value in comparison_counts.items()
+                if value is not None
+            })
 
 
 
