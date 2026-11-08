@@ -9,6 +9,7 @@ import { supabase } from "@/lib/supabase";
 
 interface AICopilotProps {
   report: CopilotReport;
+  reportId?: string;
   plan?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
@@ -19,6 +20,7 @@ interface ChatMessage {
   content: string;
   savedToReport?: boolean;
   questionText?: string;
+  turnId?: string;
   /** Only genuine successful backend Copilot replies receive AI provenance. */
   kind?: "ai" | "system";
 }
@@ -272,17 +274,21 @@ function RichText({ text }: { text: string }) {
 // ─────────────────────────────────────────────
 function CopilotUI({
   report,
+  reportId,
   onQAUpdate,
   onUpgradeClick,
   listenForAsk = false,
 }: {
   report: CopilotReport;
+  reportId?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
   listenForAsk?: boolean;
 }) {
   const [message,  setMessage]  = useState("");
   const [loading,  setLoading]  = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(Boolean(reportId));
+  const [persistenceError, setPersistenceError] = useState("");
   const [savedQA,  setSavedQA]  = useState<QAItem[]>([]);
   const [activeSet, setActiveSet] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([{
@@ -298,6 +304,123 @@ function CopilotUI({
   const API_BASE = (
     process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
   ).replace(/\/$/, "");
+
+  const getAccessToken = async () => {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+    if (error || !session?.access_token) {
+      throw new Error("Your session has expired. Please sign in again.");
+    }
+    return session.access_token;
+  };
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    if (!reportId) {
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }
+
+    void (async () => {
+      try {
+        await new Promise<void>((resolve) => {
+          window.setTimeout(() => {
+            if (active) {
+              setHistoryLoading(true);
+              setPersistenceError("");
+              setMessages([{
+                role: "assistant",
+                content: "Hi — I'm your AI business copilot. Ask me about churn, revenue trends, customer behavior, forecasts, or growth opportunities.",
+                kind: "system",
+              }]);
+              setSavedQA([]);
+            }
+            resolve();
+          }, 0);
+        });
+        const token = await getAccessToken();
+        const response = await fetch(
+          `${API_BASE}/chat/history/${encodeURIComponent(reportId)}`,
+          {
+            signal: controller.signal,
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        if (!response.ok) throw new Error("Unable to load Copilot history.");
+
+        const data: unknown = await response.json();
+        const rows = typeof data === "object" && data !== null && "messages" in data &&
+          Array.isArray((data as { messages?: unknown }).messages)
+          ? (data as { messages: unknown[] }).messages
+          : [];
+        const restored: ChatMessage[] = [];
+        const restoredQA: QAItem[] = [];
+        let lastQuestion = "";
+
+        for (const row of rows) {
+          if (typeof row !== "object" || row === null) continue;
+          const item = row as {
+            role?: unknown;
+            content?: unknown;
+            turn_id?: unknown;
+            saved_to_pdf?: unknown;
+          };
+          if (
+            (item.role !== "user" && item.role !== "assistant") ||
+            typeof item.content !== "string"
+          ) continue;
+
+          if (item.role === "user") {
+            lastQuestion = item.content;
+            restored.push({ role: "user", content: item.content });
+          } else {
+            const turnId = typeof item.turn_id === "string" ? item.turn_id : undefined;
+            const savedToReport = item.saved_to_pdf === true;
+            restored.push({
+              role: "assistant",
+              content: item.content,
+              questionText: lastQuestion,
+              savedToReport,
+              turnId,
+              kind: "ai",
+            });
+            if (savedToReport) {
+              restoredQA.push({
+                question: lastQuestion || "Business question",
+                answer: item.content,
+              });
+            }
+          }
+        }
+
+        if (active) {
+          setMessages((previous) => [
+            previous[0],
+            ...restored,
+          ]);
+          setSavedQA(restoredQA);
+        }
+      } catch (error) {
+        if (active && (error as { name?: string }).name !== "AbortError") {
+          console.warn("Copilot history load failed:", error);
+          setPersistenceError("Saved Copilot history could not be loaded.");
+        }
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [API_BASE, reportId]);
 
   const sets = useMemo(
     () => conversationSets.filter((s) => !s.available || s.available(report)),
@@ -334,7 +457,7 @@ function CopilotUI({
 
   const sendMessage = async (prompt?: string) => {
     const finalMessage = prompt || message;
-    if (!finalMessage.trim() || loading) return;
+    if (!finalMessage.trim() || loading || historyLoading) return;
 
     setLoading(true);
 
@@ -362,6 +485,11 @@ function CopilotUI({
         ...messages,
         { role: "user", content: finalMessage },
       ];
+      const requestTurnId = reportId ? crypto.randomUUID() : undefined;
+      const requestHistory = updatedMessages
+        .filter((item) => item.kind !== "system")
+        .slice(-12)
+        .map((item) => ({ role: item.role, content: item.content }));
 
       // The dashboard can provide product breakdown and currency either at
       // the report root or nested under revenue. Preserve both response shapes.
@@ -395,7 +523,9 @@ function CopilotUI({
         },
         body: JSON.stringify({
           message: finalMessage,
-          history: updatedMessages.map(m => ({ role: m.role, content: m.content })),
+          history: requestHistory,
+          ...(reportId ? { report_id: reportId } : {}),
+          ...(requestTurnId ? { turn_id: requestTurnId } : {}),
           context: {
             metrics: {
               monthly_revenue_forecast: report?.monthly_revenue_forecast,
@@ -499,14 +629,21 @@ function CopilotUI({
         typeof (data as { response?: unknown }).response === "string"
           ? (data as { response: string }).response.trim()
           : "";
+      const turnId =
+        typeof data === "object" && data !== null && "turn_id" in data &&
+        typeof (data as { turn_id?: unknown }).turn_id === "string"
+          ? (data as { turn_id: string }).turn_id
+          : undefined;
 
       setMessages(prev => [...prev, {
         role: "assistant",
         content: response || "No response generated.",
         savedToReport: false,
         questionText: finalMessage,
+        turnId,
         kind: response ? "ai" : "system",
       }]);
+      setPersistenceError("");
     } catch {
       setMessages(prev => [...prev, {
         role: "assistant",
@@ -519,16 +656,52 @@ function CopilotUI({
     }
   };
 
-  const saveToReport = (index: number) => {
-    const msg = messages[index];
-    if (!msg || msg.role !== "assistant" || msg.kind !== "ai" || msg.savedToReport) return;
-    setSavedQA(prev => [...prev, { question: msg.questionText || "Business question", answer: msg.content }]);
-    setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: true } : m));
+  const updatePdfSelection = async (turnId: string, savedToPdf: boolean) => {
+    const token = await getAccessToken();
+    const response = await fetch(
+      `${API_BASE}/chat/messages/${encodeURIComponent(turnId)}/pdf`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ saved_to_pdf: savedToPdf }),
+      }
+    );
+    if (!response.ok) throw new Error("Unable to save PDF selection.");
   };
 
-  const removeFromReport = (index: number) => {
+  const saveToReport = async (index: number) => {
+    const msg = messages[index];
+    if (!msg || msg.role !== "assistant" || msg.kind !== "ai" || msg.savedToReport) return;
+    if (!msg.turnId) {
+      setPersistenceError("This answer cannot be saved until the conversation is reloaded.");
+      return;
+    }
+    try {
+      await updatePdfSelection(msg.turnId, true);
+    } catch (error) {
+      console.warn("Failed to save Copilot answer to PDF:", error);
+      setPersistenceError("Could not save this answer to the PDF.");
+      return;
+    }
+    setSavedQA(prev => [...prev, { question: msg.questionText || "Business question", answer: msg.content }]);
+    setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: true } : m));
+    setPersistenceError("");
+  };
+
+  const removeFromReport = async (index: number) => {
     const msg = messages[index];
     if (!msg) return;
+    if (!msg.turnId) return;
+    try {
+      await updatePdfSelection(msg.turnId, false);
+    } catch (error) {
+      console.warn("Failed to remove Copilot answer from PDF:", error);
+      setPersistenceError("Could not remove this answer from the PDF.");
+      return;
+    }
     setSavedQA(prev => {
       const matchIndex = prev.findIndex(
         qa =>
@@ -540,6 +713,7 @@ function CopilotUI({
       return [...prev.slice(0, matchIndex), ...prev.slice(matchIndex + 1)];
     });
     setMessages(prev => prev.map((m, i) => i === index ? { ...m, savedToReport: false } : m));
+    setPersistenceError("");
   };
 
   return (
@@ -598,7 +772,7 @@ function CopilotUI({
                 key={q}
                 type="button"
                 onClick={() => sendMessage(q)}
-                disabled={loading}
+                disabled={loading || historyLoading}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-left text-xs text-slate-200 transition-colors hover:border-violet-400/30 hover:bg-violet-500/10 hover:text-white disabled:opacity-50"
               >
                 <Wand2 size={11} className="shrink-0 text-violet-300" aria-hidden="true" />
@@ -616,6 +790,12 @@ function CopilotUI({
         aria-label="Conversation"
         className="h-[min(62vh,520px)] min-h-[300px] overflow-y-auto p-5 sm:p-6 space-y-4"
       >
+        {historyLoading && (
+          <div className="flex items-center gap-2 text-sm text-slate-400">
+            <Loader2 size={15} className="animate-spin text-violet-300" aria-hidden="true" />
+            Loading saved conversation…
+          </div>
+        )}
         <AnimatePresence initial={false}>
           {messages.map((msg, index) => (
             <motion.div key={index} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
@@ -680,6 +860,11 @@ function CopilotUI({
 
       {/* INPUT */}
       <div className="p-4 border-t border-white/[0.07]">
+        {persistenceError && (
+          <div role="status" className="mb-3 rounded-xl border border-amber-400/20 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            {persistenceError}
+          </div>
+        )}
         {savedQA.length > 0 && (
           <div className="mb-3 px-3 py-2 rounded-xl bg-violet-500/5 border border-violet-400/10 text-[11px] text-slate-400">
             <span className="text-violet-300 font-semibold">{savedQA.length} answer{savedQA.length > 1 ? "s" : ""}</span> will be included in your PDF download
@@ -690,12 +875,12 @@ function CopilotUI({
             ref={inputRef}
             value={message}
             onChange={e => setMessage(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter" && !loading) sendMessage(); }}
+            onKeyDown={e => { if (e.key === "Enter" && !loading && !historyLoading) sendMessage(); }}
             aria-label="Ask the Copilot a question"
             placeholder="Ask about churn, revenue, retention, or growth..."
             className="flex-1 min-w-0 bg-transparent outline-none text-sm text-white placeholder:text-slate-500 px-3"
           />
-          <button type="button" onClick={() => sendMessage()} disabled={loading || !message.trim()}
+          <button type="button" onClick={() => sendMessage()} disabled={loading || historyLoading || !message.trim()}
             aria-label="Send question"
             className="w-11 h-11 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 flex items-center justify-center transition-colors">
             <Send size={16} aria-hidden="true" />
@@ -706,7 +891,7 @@ function CopilotUI({
   );
 }
 
-export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgradeClick }: AICopilotProps) {
+export default function AICopilot({ report, reportId, plan = "free", onQAUpdate, onUpgradeClick }: AICopilotProps) {
   const isLocked = plan === "free";
 
   if (isLocked) {
@@ -717,7 +902,7 @@ export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgrade
         requiredPlan="starter"
         onUpgrade={() => onUpgradeClick?.()}
       >
-        <CopilotUI report={report} />
+        <CopilotUI report={report} reportId={reportId} />
       </LockedFeature>
     );
   }
@@ -725,6 +910,7 @@ export default function AICopilot({ report, plan = "free", onQAUpdate, onUpgrade
   return (
     <CopilotUI
       report={report}
+      reportId={reportId}
       onQAUpdate={onQAUpdate}
       onUpgradeClick={onUpgradeClick}
       listenForAsk
