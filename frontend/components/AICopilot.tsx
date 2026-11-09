@@ -100,6 +100,11 @@ function nonNegativeCount(value: unknown): number | undefined {
   return number === undefined ? undefined : Math.max(0, Math.trunc(number));
 }
 
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
 // ─────────────────────────────────────────────
 // SUGGESTED QUESTIONS
 // Data-specific categories appear only when this report contains the relevant
@@ -634,6 +639,24 @@ function CopilotUI({
         typeof (data as { turn_id?: unknown }).turn_id === "string"
           ? (data as { turn_id: string }).turn_id
           : undefined;
+      const responseReportId =
+        typeof data === "object" && data !== null && "report_id" in data &&
+        typeof (data as { report_id?: unknown }).report_id === "string"
+          ? (data as { report_id: string }).report_id
+          : undefined;
+
+      if (reportId && (!isUuid(turnId) || responseReportId !== reportId)) {
+        setMessages(prev => [...prev, {
+          role: "assistant",
+          content: "The Copilot answer was generated but could not be saved to this report. Please try again; if it continues, contact support.",
+          questionText: finalMessage,
+          kind: "system",
+        }]);
+        setPersistenceError(
+          "The server did not confirm persistence for this answer. No PDF selection was changed."
+        );
+        return;
+      }
 
       setMessages(prev => [...prev, {
         role: "assistant",
@@ -676,7 +699,9 @@ function CopilotUI({
     const msg = messages[index];
     if (!msg || msg.role !== "assistant" || msg.kind !== "ai" || msg.savedToReport) return;
     if (!msg.turnId) {
-      setPersistenceError("This answer cannot be saved until the conversation is reloaded.");
+      setPersistenceError(
+        "This answer has no saved conversation turn. Reload the report and try again; if it persists, contact support."
+      );
       return;
     }
     try {
