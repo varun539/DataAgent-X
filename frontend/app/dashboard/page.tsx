@@ -585,6 +585,10 @@ export default function Dashboard() {
   const reportsAbortRef = useRef<AbortController | null>(null);
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
+  const openReportRef = useRef<(reportId: string, reportList?: ReportMeta[]) => Promise<void>>(
+    async () => {}
+  );
+  const restoredReportKeyRef = useRef("");
   const accessLockedRef = useRef(false);
   const authTokenRef = useRef("");
   const dashboardLoadRef = useRef<{ uid: string; promise: Promise<void> | null }>({
@@ -704,7 +708,11 @@ export default function Dashboard() {
       throw error;
     }
 
-    return res.json();
+    const report = await res.json();
+    return {
+      ...report,
+      id: reportId,
+    };
   };
 
   const _pollSyncStatus = async (jobIdValue: string) => {
@@ -1310,6 +1318,13 @@ export default function Dashboard() {
       } else {
         setComparisonReport(null);
       }
+
+      if (userId) {
+        window.localStorage.setItem(
+          `dataagentx:last-report:${userId}`,
+          reportId
+        );
+      }
     } catch (err: unknown) {
       if (getUnknownErrorName(err) === "AbortError" && requestId === openReportRequestIdRef.current) {
         setReportOpenError("Opening this report timed out. Please try again.");
@@ -1603,6 +1618,10 @@ export default function Dashboard() {
   // Expiry is authoritative in the UI. Lock access and cancel requests
   // immediately; defer visual state resets to avoid effect-time cascading renders.
   useEffect(() => {
+    openReportRef.current = openReport;
+  });
+
+  useEffect(() => {
     if (!trialExpired) return;
 
     accessLockedRef.current = true;
@@ -1698,8 +1717,46 @@ export default function Dashboard() {
     userId,
   ]);
 
-  // Deliberately do not auto-open the latest saved report.
-  // Users open reports explicitly from the sidebar.
+  useEffect(() => {
+    if (
+      !userId ||
+      !usageLoaded ||
+      !hasProductAccess ||
+      reportsLoading ||
+      accessLockedRef.current
+    ) {
+      return;
+    }
+
+    const storageKey = `dataagentx:last-report:${userId}`;
+    if (restoredReportKeyRef.current === storageKey) return;
+    restoredReportKeyRef.current = storageKey;
+
+    let savedReportId = "";
+    try {
+      savedReportId = window.localStorage.getItem(storageKey)?.trim() || "";
+    } catch (error) {
+      console.warn("Unable to read last opened report:", error);
+      return;
+    }
+
+    if (!savedReportId) return;
+
+    const accessibleReport = reports.some((report) => report.id === savedReportId);
+    if (!accessibleReport) {
+      try {
+        window.localStorage.removeItem(storageKey);
+      } catch (error) {
+        console.warn("Unable to clear inaccessible last report:", error);
+      }
+      return;
+    }
+
+    const restoreTimer = window.setTimeout(() => {
+      void openReportRef.current(savedReportId, reports);
+    }, 0);
+    return () => window.clearTimeout(restoreTimer);
+  }, [hasProductAccess, reports, reportsLoading, usageLoaded, userId]);
 
   useEffect(() => {
     const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
@@ -1995,7 +2052,7 @@ export default function Dashboard() {
             {/* PDF Download */}
             {hasProductAccess && selectedReport && (
                  <DownloadReport
-                reportId={selectedReport.session_id || selectedReport.id || ""}
+                reportId={selectedReport.id || selectedReport.session_id || ""}
                 plan={userPlan}
                 savedQA={savedQA}
                 onUpgradeClick={() => setShowUpgrade(true)}
@@ -2379,6 +2436,7 @@ export default function Dashboard() {
               <AICopilot
                 key={selectedReport.session_id || selectedReport.id || "selected-report"}
                 report={selectedReport}
+                reportId={selectedReport.id || selectedReport.session_id || ""}
                 plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}
                 onUpgradeClick={() => setShowUpgrade(true)}
