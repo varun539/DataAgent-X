@@ -585,16 +585,18 @@ export default function Dashboard() {
   const reportsAbortRef = useRef<AbortController | null>(null);
   const openReportRequestIdRef = useRef(0);
   const openReportAbortRef = useRef<AbortController | null>(null);
-  const openReportRef = useRef<(reportId: string, reportList?: ReportMeta[]) => Promise<void>>(
-    async () => {}
+  const openReportRef = useRef<(reportId: string, reportList?: ReportMeta[]) => Promise<boolean>>(
+    async () => false
   );
   const restoredReportKeyRef = useRef("");
+  const restoreInFlightRef = useRef("");
   const accessLockedRef = useRef(false);
   const authTokenRef = useRef("");
   const dashboardLoadRef = useRef<{ uid: string; promise: Promise<void> | null }>({
     uid: "",
     promise: null,
   });
+  const dashboardLoadedUidRef = useRef("");
 
   const getSessionWithTimeout = async (timeoutMs = 8000) => {
     let timeoutId: number | undefined;
@@ -1251,10 +1253,10 @@ export default function Dashboard() {
   const openReport = async (
     reportId: string,
     reportListOverride?: ReportMeta[]
-  ) => {
+  ): Promise<boolean> => {
     if (!reportId || accessLockedRef.current || trialExpired) {
       if (trialExpired) setShowUpgrade(true);
-      return;
+      return false;
     }
 
     setNewAnalysisMode(false);
@@ -1290,7 +1292,7 @@ export default function Dashboard() {
         accessLockedRef.current ||
         trialExpired
       ) {
-        return;
+        return false;
       }
 
       setSelectedReport(current);
@@ -1311,7 +1313,7 @@ export default function Dashboard() {
           accessLockedRef.current ||
           trialExpired
         ) {
-          return;
+          return false;
         }
 
         setComparisonReport(previous);
@@ -1325,6 +1327,7 @@ export default function Dashboard() {
           reportId
         );
       }
+      return true;
     } catch (err: unknown) {
       if (getUnknownErrorName(err) === "AbortError" && requestId === openReportRequestIdRef.current) {
         setReportOpenError("Opening this report timed out. Please try again.");
@@ -1344,7 +1347,7 @@ export default function Dashboard() {
           if (fileInputRef.current) {
             fileInputRef.current.value = "";
           }
-          return;
+          return false;
         }
 
         if (
@@ -1365,12 +1368,13 @@ export default function Dashboard() {
           if (fileInputRef.current) {
             fileInputRef.current.value = "";
           }
-          return;
+          return false;
         }
 
         console.error("Failed to open report:", err);
-        setReportOpenError(message);
+        setReportOpenError(`Unable to restore this report. ${message} Try selecting it again.`);
       }
+      return false;
     } finally {
       window.clearTimeout(openTimeoutId);
     }
@@ -1729,8 +1733,7 @@ export default function Dashboard() {
     }
 
     const storageKey = `dataagentx:last-report:${userId}`;
-    if (restoredReportKeyRef.current === storageKey) return;
-    restoredReportKeyRef.current = storageKey;
+    if (restoredReportKeyRef.current === storageKey || restoreInFlightRef.current === storageKey) return;
 
     let savedReportId = "";
     try {
@@ -1752,11 +1755,32 @@ export default function Dashboard() {
       return;
     }
 
+    if (
+      selectedReport?.id === savedReportId ||
+      selectedReport?.session_id === savedReportId
+    ) {
+      restoredReportKeyRef.current = storageKey;
+      return;
+    }
+
+    restoreInFlightRef.current = storageKey;
     const restoreTimer = window.setTimeout(() => {
-      void openReportRef.current(savedReportId, reports);
+      void openReportRef.current(savedReportId, reports).then((opened) => {
+        if (opened) {
+          restoredReportKeyRef.current = storageKey;
+        }
+        if (restoreInFlightRef.current === storageKey) {
+          restoreInFlightRef.current = "";
+        }
+      });
     }, 0);
-    return () => window.clearTimeout(restoreTimer);
-  }, [hasProductAccess, reports, reportsLoading, usageLoaded, userId]);
+    return () => {
+      window.clearTimeout(restoreTimer);
+      if (restoreInFlightRef.current === storageKey) {
+        restoreInFlightRef.current = "";
+      }
+    };
+  }, [hasProductAccess, reports, reportsLoading, usageLoaded, userId, selectedReport]);
 
   useEffect(() => {
     const ping = () => fetch(`${API_BASE}/health`).catch(() => {});
@@ -1783,6 +1807,14 @@ export default function Dashboard() {
     const loadDashboardOnce = (uid: string) => {
       if (!uid || !mounted) return Promise.resolve();
 
+      if (dashboardLoadedUidRef.current === uid) {
+        return Promise.resolve();
+      }
+
+      if (dashboardLoadRef.current.uid && dashboardLoadRef.current.uid !== uid) {
+        dashboardLoadedUidRef.current = "";
+      }
+
       if (
         dashboardLoadRef.current.uid === uid &&
         dashboardLoadRef.current.promise
@@ -1794,6 +1826,7 @@ export default function Dashboard() {
         if (dashboardLoadRef.current.promise === promise) {
           dashboardLoadRef.current = { uid: "", promise: null };
         }
+        dashboardLoadedUidRef.current = uid;
       });
 
       dashboardLoadRef.current = { uid, promise };
@@ -1902,6 +1935,8 @@ export default function Dashboard() {
       if (event === "SIGNED_OUT") {
         clearRedirectTimer();
         authTokenRef.current = "";
+        dashboardLoadedUidRef.current = "";
+        dashboardLoadRef.current = { uid: "", promise: null };
         setCheckingSession(false);
         router.replace("/login");
       }
@@ -2052,7 +2087,7 @@ export default function Dashboard() {
             {/* PDF Download */}
             {hasProductAccess && selectedReport && (
                  <DownloadReport
-                reportId={selectedReport.id || selectedReport.session_id || ""}
+                reportId={selectedReport.id || ""}
                 plan={userPlan}
                 savedQA={savedQA}
                 onUpgradeClick={() => setShowUpgrade(true)}

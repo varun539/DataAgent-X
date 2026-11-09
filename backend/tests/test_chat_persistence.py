@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from app.routers import chat
 
@@ -52,6 +53,15 @@ class SupabaseDouble:
 
 
 class TestChatPersistence(unittest.TestCase):
+    @staticmethod
+    def _request() -> Request:
+        return Request({
+            "type": "http",
+            "method": "POST",
+            "path": "/chat/",
+            "headers": [],
+        })
+
     def test_successful_turn_persists_question_and_answer_atomically(self):
         table = SupabaseTableDouble()
         with patch.object(
@@ -209,6 +219,67 @@ class TestChatPersistence(unittest.TestCase):
                 chat._require_owned_report(USER_ID, "deleted-report")
 
         self.assertEqual(raised.exception.status_code, 404)
+
+    def test_chat_with_report_returns_same_turn_and_report_ids(self):
+        with patch.object(chat, "_require_chat_access", return_value={}), \
+            patch.object(chat, "_require_owned_report"), \
+            patch.object(chat, "chat_with_data", return_value="Answer"), \
+            patch.object(chat, "_persist_chat_turn") as persist:
+            result = chat.chat(
+                self._request(),
+                chat.ChatRequest(
+                    message="Question",
+                    report_id=REPORT_ID,
+                    turn_id=TURN_ID,
+                ),
+                USER_ID,
+            )
+
+        self.assertEqual(result.report_id, REPORT_ID)
+        self.assertEqual(result.turn_id, TURN_ID)
+        persist.assert_called_once_with(
+            USER_ID,
+            REPORT_ID,
+            TURN_ID,
+            "Question",
+            "Answer",
+        )
+
+    def test_chat_without_report_id_remains_backward_compatible(self):
+        with patch.object(chat, "_require_chat_access", return_value={}), \
+            patch.object(chat, "chat_with_data", return_value="Answer"), \
+            patch.object(chat, "_persist_chat_turn") as persist:
+            result = chat.chat(
+            self._request(),
+                chat.ChatRequest(message="Question"),
+                USER_ID,
+            )
+
+        self.assertEqual(result.report_id, None)
+        self.assertEqual(result.turn_id, None)
+        persist.assert_not_called()
+
+    def test_chat_persistence_failure_is_reported(self):
+        with patch.object(chat, "_require_chat_access", return_value={}), \
+            patch.object(chat, "_require_owned_report"), \
+            patch.object(chat, "chat_with_data", return_value="Answer"), \
+            patch.object(chat, "_persist_chat_turn", side_effect=RuntimeError("db down")):
+            with self.assertRaises(HTTPException) as raised:
+                chat.chat(
+                    self._request(),
+                    chat.ChatRequest(
+                        message="Question",
+                        report_id=REPORT_ID,
+                        turn_id=TURN_ID,
+                    ),
+                    USER_ID,
+                )
+
+        self.assertEqual(raised.exception.status_code, 500)
+        self.assertEqual(
+            raised.exception.detail,
+            "Unable to save Copilot conversation.",
+        )
 
 
 if __name__ == "__main__":
