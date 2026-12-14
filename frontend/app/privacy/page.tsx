@@ -80,7 +80,7 @@ export default function PrivacyPolicy() {
               <div className="p-4 rounded-xl bg-white/[0.03] border border-white/[0.06]">
                 <h3 className="font-bold text-white mb-2">Payment Information</h3>
                 <p className="text-sm">
-                  Payments are processed by Lemon Squeezy. We do not store your credit card
+                  Payments are processed by Paddle. We do not store your credit card
                   information. We only receive confirmation of successful payment and your
                   subscription plan.
                 </p>
@@ -141,7 +141,7 @@ export default function PrivacyPolicy() {
               {[
                 "Supabase — database and authentication",
                 "OpenAI — AI analysis and insights generation (store data is sent to generate reports)",
-                "Lemon Squeezy — payment processing",
+                "Paddle — payment processing",
                 "Resend — email delivery service",
                 "Vercel — frontend hosting",
                 "Render — backend hosting",

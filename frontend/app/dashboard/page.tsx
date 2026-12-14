@@ -474,7 +474,7 @@ function TrialExpiredWall({ onUpgradeClick }: { onUpgradeClick: () => void }) {
       </button>
 
       <p className="text-[11px] text-slate-600 mt-5">
-        Cancel anytime · Secure payment via Lemon Squeezy
+        Cancel anytime · Secure payment via Paddle
       </p>
     </motion.div>
   );

@@ -1,26 +1,13 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { X, CheckCircle2, ArrowRight, Loader2 } from "lucide-react";
 import { motion } from "framer-motion";
 
-// Production-safe fallback. Vercel should still define NEXT_PUBLIC_API_URL
-// explicitly, but production must never fall back to localhost.
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "https://api.dataagentx.app"
 ).replace(/\/$/, "");
-
-declare global {
-  interface Window {
-    LemonSqueezy?: {
-      Affiliate?: {
-        GetId?: () => string | null;
-        GetID?: () => string | null;
-      };
-    };
-  }
-}
 
 type Plan = "starter" | "pro";
 
@@ -42,7 +29,6 @@ export default function UpgradeModal({
     }
 
     if (loading) return;
-
     setLoading(plan);
 
     const controller = new AbortController();
@@ -63,41 +49,13 @@ export default function UpgradeModal({
         return;
       }
 
-      // Retrieve the Lemon Squeezy affiliate tracking ID captured
-      // from the visitor's ?aff=... referral link.
-      //
-      // The currently served Lemon.js exposes GetId(), while Lemon's
-      // documented method spelling is GetID(), so support both safely.
-      let affiliateTrackingId = "";
-
-      try {
-        const getAffiliateId =
-          window.LemonSqueezy?.Affiliate?.GetId ||
-          window.LemonSqueezy?.Affiliate?.GetID;
-
-        affiliateTrackingId = getAffiliateId?.() || "";
-      } catch (error) {
-        console.warn(
-          "Unable to retrieve Lemon Squeezy affiliate tracking ID:",
-          error,
-        );
-      }
-
-      console.log(
-        "Lemon Squeezy affiliate tracking ID:",
-        affiliateTrackingId || "<none>",
-      );
-
       const response = await fetch(`${API_URL}/billing/create-checkout`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({
-          plan,
-          affiliate_tracking_id: affiliateTrackingId,
-        }),
+        body: JSON.stringify({ plan }),
         signal: controller.signal,
       });
 
@@ -108,7 +66,7 @@ export default function UpgradeModal({
         try {
           data = JSON.parse(text);
         } catch {
-          // Keep raw response out of the UI unless no useful error exists.
+          // Ignore non-JSON error body
         }
       }
 
@@ -119,12 +77,6 @@ export default function UpgradeModal({
       }
 
       if (!response.ok) {
-        console.error("Checkout creation failed:", {
-          status: response.status,
-          data,
-          response: text,
-        });
-
         throw new Error(
           data.detail ||
             data.message ||
@@ -133,14 +85,11 @@ export default function UpgradeModal({
       }
 
       if (!data.url) {
-        console.error("Checkout response missing URL:", data);
         throw new Error("No checkout URL returned by the billing server.");
       }
 
       window.location.assign(data.url);
     } catch (error) {
-      console.error("Checkout failed:", error);
-
       if (error instanceof DOMException && error.name === "AbortError") {
         alert("Checkout is taking too long. Please try again.");
       } else {
@@ -148,10 +97,8 @@ export default function UpgradeModal({
           error instanceof Error
             ? error.message
             : "Checkout failed. Please try again.";
-
         alert(message);
       }
-
       setLoading(null);
     } finally {
       window.clearTimeout(timeoutId);
@@ -192,7 +139,7 @@ export default function UpgradeModal({
             price="$29"
             features={[
               "30 analyses per month",
-              "Revenue forecasting",
+              "Revenue & profit waterfall",
               "Churn detection",
               "Customer risk alerts",
               "VIP customer tracking",
@@ -212,7 +159,7 @@ export default function UpgradeModal({
             pro
             features={[
               "100 analyses per month",
-              "Shopify auto-sync (daily)",
+              "Shopify auto-sync",
               "Priority AI processing",
               "VIP customer tracking",
               "Money leak detection",
@@ -227,7 +174,7 @@ export default function UpgradeModal({
         </div>
 
         <p className="text-center text-[11px] text-slate-600 mt-5">
-          Secure payment via Lemon Squeezy · Cancel anytime · No hidden fees
+          Secure payment via Paddle • Cancel anytime • No hidden fees
         </p>
       </motion.div>
     </div>

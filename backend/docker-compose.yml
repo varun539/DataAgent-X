@@ -1,0 +1,48 @@
+﻿services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dataagentx-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: "8000"
+      ENABLE_SCHEDULER: "false"
+      MAX_CONCURRENT_ML_JOBS: "2"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./models:/app/models
+    deploy:
+      resources:
+        limits:
+          memory: 18G
+        reservations:
+          memory: 2G
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dataagentx-scheduler
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      ENABLE_SCHEDULER: "true"
+    command: ["python", "-m", "app.scheduler_worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 2G

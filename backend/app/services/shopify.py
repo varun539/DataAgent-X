@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import logging
 import os
@@ -12,7 +12,7 @@ import requests
 
 logger = logging.getLogger("dataagentx.shopify")
 
-SHOPIFY_API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2025-01")
+SHOPIFY_API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2026-10")
 MAX_ORDERS_PER_SYNC = int(os.getenv("MAX_ORDERS_PER_SYNC", "5000"))
 REQUEST_TIMEOUT = int(os.getenv("SHOPIFY_REQUEST_TIMEOUT", "30"))
 MAX_RATE_LIMIT_RETRIES = int(os.getenv("SHOPIFY_MAX_RATE_LIMIT_RETRIES", "5"))
@@ -67,23 +67,76 @@ def _extract_next_url(link_header: str) -> str | None:
     return None
 
 
+def _extract_refund_total(raw: dict[str, Any]) -> float:
+    """Calculate total refunded amount from Shopify refunds array."""
+    refunds = raw.get("refunds") or []
+    total_refunded = 0.0
+    for refund in refunds:
+        if not isinstance(refund, dict):
+            continue
+        transactions = refund.get("transactions") or []
+        tx_sum = 0.0
+        for tx in transactions:
+            if not isinstance(tx, dict):
+                continue
+            if str(tx.get("kind", "")).lower() == "refund" and str(tx.get("status", "success")).lower() == "success":
+                tx_sum += float(tx.get("amount", 0) or 0)
+        if tx_sum > 0:
+            total_refunded += tx_sum
+        else:
+            for rli in refund.get("refund_line_items") or []:
+                if isinstance(rli, dict):
+                    total_refunded += float(rli.get("subtotal", 0) or 0)
+    return round(total_refunded, 2)
+
+
+def _extract_shipping_total(raw: dict[str, Any]) -> float:
+    shipping_set = raw.get("total_shipping_price_set") or {}
+    shop_money = shipping_set.get("shop_money") or {}
+    if shop_money.get("amount") is not None:
+        return float(shop_money.get("amount", 0) or 0)
+    shipping_lines = raw.get("shipping_lines") or []
+    return round(
+        sum(float(s.get("price", 0) or 0) for s in shipping_lines if isinstance(s, dict)),
+        2,
+    )
+
+
 def _clean_order(raw: dict[str, Any], include_customer: bool) -> dict[str, Any] | None:
     """Convert a Shopify order blob into a flat dict for analytics."""
     try:
         customer = raw.get("customer") or {}
         line_items = raw.get("line_items") or []
+        gateways = raw.get("payment_gateway_names") or []
+
+        total_price = float(raw.get("total_price", 0) or 0)
+        subtotal_price = float(raw.get("subtotal_price", 0) or 0)
+        total_discounts = float(raw.get("total_discounts", 0) or 0)
+        total_tax = float(raw.get("total_tax", 0) or 0)
+        total_shipping = _extract_shipping_total(raw)
+        refunded_amount = _extract_refund_total(raw)
+
+        # Fallback if financial_status is refunded/partially_refunded without detailed refund lines
+        fin_status = str(raw.get("financial_status", "unknown")).lower()
+        if refunded_amount == 0.0 and fin_status == "refunded":
+            refunded_amount = total_price
 
         order: dict[str, Any] = {
             "order_id": raw.get("id"),
             "created_at": raw.get("created_at"),
             "updated_at": raw.get("updated_at"),
-            "total_price": float(raw.get("total_price", 0) or 0),
-            "subtotal_price": float(raw.get("subtotal_price", 0) or 0),
-            "financial_status": raw.get("financial_status", "unknown"),
+            "total_price": total_price,
+            "subtotal_price": subtotal_price,
+            "total_discounts": total_discounts,
+            "total_tax": total_tax,
+            "total_shipping": total_shipping,
+            "refunded_amount": refunded_amount,
+            "payment_gateway": str(gateways[0]) if gateways else "unknown",
+            "financial_status": fin_status,
             "fulfillment_status": raw.get("fulfillment_status"),
             "currency": raw.get("currency"),
             "item_count": len(line_items),
-	    "line_item_names": ", ".join(
+            "line_item_names": ", ".join(
                 str(item.get("title") or item.get("name") or "")
                 for item in line_items
                 if isinstance(item, dict)
@@ -95,10 +148,8 @@ def _clean_order(raw: dict[str, Any], include_customer: bool) -> dict[str, Any] 
                 {
                     "customer_id": customer.get("id"),
                     "customer_email": customer.get("email"),
-                    "customer_orders_count": customer.get("orders_count"),
+                    "customer_orders_count": int(customer.get("orders_count", 0) or 0),
                     "customer_total_spent": float(customer.get("total_spent", 0) or 0),
-                    "customer_first_name": customer.get("first_name"),
-                    "customer_last_name": customer.get("last_name"),
                 }
             )
 
@@ -116,12 +167,7 @@ def fetch_shopify_orders(
     include_customer: bool = True,
 ) -> list[dict[str, Any]]:
     """
-    Fetch Shopify orders and return flattened records.
-
-    - Filters by date (default last 90 days)
-    - Handles rate limits (429) with backoff
-    - Uses only fields needed for analytics
-    - Returns clean, flattened order records
+    Fetch Shopify orders and return flattened records with financial breakdown.
     """
     shop = _validate_shop_domain(shop)
     if not shop:
@@ -147,6 +193,11 @@ def fetch_shopify_orders(
         "updated_at",
         "total_price",
         "subtotal_price",
+        "total_discounts",
+        "total_tax",
+        "total_shipping_price_set",
+        "refunds",
+        "payment_gateway_names",
         "financial_status",
         "fulfillment_status",
         "currency",
@@ -177,6 +228,7 @@ def fetch_shopify_orders(
                 url = next_url
                 params = None
 
+            response = None
             try:
                 response = session.get(
                     url,
@@ -225,7 +277,6 @@ def fetch_shopify_orders(
                 logger.error("Rejected invalid Shopify pagination URL for %s", shop)
                 break
 
-            # Shopify REST API throttling guard
             if page_count % 2 == 0:
                 time.sleep(0.5)
 
@@ -241,29 +292,20 @@ def fetch_shopify_customers(
     access_token: str,
     limit: int = 250,
 ) -> list[dict[str, Any]]:
-    """
-    Fetch Shopify customers for retention analytics.
-    """
+    """Fetch Shopify customers for retention analytics."""
     shop = _validate_shop_domain(shop)
     if not shop:
         raise ValueError("Shop domain is required")
     if not access_token:
         raise ValueError("Access token is required")
 
-    url = (
-        f"https://{shop}"
-        f"/admin/api/{SHOPIFY_API_VERSION}"
-        "/customers.json"
-    )
-
+    url = f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/customers.json"
     headers = {
         "X-Shopify-Access-Token": access_token,
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-
     params = {"limit": min(limit, 250)}
-
     customers: list[dict[str, Any]] = []
 
     try:
@@ -277,9 +319,7 @@ def fetch_shopify_customers(
         response.raise_for_status()
 
         payload = response.json()
-        raw_customers = payload.get("customers", [])
-
-        for customer in raw_customers:
+        for customer in payload.get("customers", []):
             customers.append(
                 {
                     "customer_id": customer.get("id"),
@@ -308,29 +348,20 @@ def fetch_shopify_products(
     access_token: str,
     limit: int = 250,
 ) -> list[dict[str, Any]]:
-    """
-    Fetch Shopify products for product analytics.
-    """
+    """Fetch Shopify products for product analytics."""
     shop = _validate_shop_domain(shop)
     if not shop:
         raise ValueError("Shop domain is required")
     if not access_token:
         raise ValueError("Access token is required")
 
-    url = (
-        f"https://{shop}"
-        f"/admin/api/{SHOPIFY_API_VERSION}"
-        "/products.json"
-    )
-
+    url = f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/products.json"
     headers = {
         "X-Shopify-Access-Token": access_token,
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-
     params = {"limit": min(limit, 250)}
-
     products: list[dict[str, Any]] = []
 
     try:
@@ -344,9 +375,7 @@ def fetch_shopify_products(
         response.raise_for_status()
 
         payload = response.json()
-        raw_products = payload.get("products", [])
-
-        for product in raw_products:
+        for product in payload.get("products", []):
             variants = product.get("variants", []) or []
             inventory = 0
             for v in variants:

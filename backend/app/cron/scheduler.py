@@ -18,6 +18,7 @@ from datetime import datetime, timezone, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from app.core.crypto import decrypt_token
 from app.core.supabase import get_supabase_admin
 
 logger = logging.getLogger("dataagentx.scheduler")
@@ -435,7 +436,8 @@ async def _run_weekly_sync():
 
         for store in stores:
             shop         = store.get("shop")
-            access_token = store.get("access_token")
+            raw_token = store.get("access_token")
+            access_token = decrypt_token(raw_token) if raw_token else None
             user_id      = store.get("user_id")
 
             if not shop or not access_token or not user_id:

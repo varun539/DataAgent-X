@@ -111,7 +111,7 @@ export default function TermsOfService() {
             </div>
 
             <div className="mt-6 space-y-3 text-sm">
-              <p>• Payments are processed securely by <strong className="text-white">Lemon Squeezy</strong></p>
+              <p>• Payments are processed securely by <strong className="text-white">Paddle</strong></p>
               <p>• Subscriptions are billed monthly and renew automatically</p>
               <p>• You can cancel your subscription at any time from your account</p>
               <p>• Cancellation takes effect at the end of the current billing period</p>

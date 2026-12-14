@@ -1,6 +1,5 @@
-"""
+﻿"""
 DataAgent X — main.py (production-ready)
-Added: Weekly auto-sync scheduler
 """
 
 from __future__ import annotations
@@ -52,12 +51,6 @@ logger = logging.getLogger("dataagentx")
 
 
 # ============================================================
-# RATE LIMITING
-# ============================================================
-
-
-
-# ============================================================
 # ENV VALIDATION
 # ============================================================
 
@@ -68,16 +61,9 @@ def _validate_env():
         "OPENAI_API_KEY",
     ]
 
-    missing = [
-        key for key in critical
-        if not os.getenv(key)
-    ]
-
+    missing = [key for key in critical if not os.getenv(key)]
     if missing:
-        logger.warning(
-            "Missing critical env vars: %s",
-            missing,
-        )
+        logger.warning("Missing critical env vars: %s", missing)
 
     shopify = [
         "SHOPIFY_API_KEY",
@@ -86,16 +72,9 @@ def _validate_env():
         "FRONTEND_URL",
     ]
 
-    missing_shopify = [
-        key for key in shopify
-        if not os.getenv(key)
-    ]
-
+    missing_shopify = [key for key in shopify if not os.getenv(key)]
     if missing_shopify:
-        logger.warning(
-            "Missing Shopify vars: %s",
-            missing_shopify,
-        )
+        logger.warning("Missing Shopify vars: %s", missing_shopify)
 
 
 _validate_env()
@@ -107,36 +86,32 @@ _validate_env()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     logger.info("DataAgent X API starting...")
 
-    # Start weekly scheduler
-    try:
-        start_scheduler()
+    scheduler_enabled = os.getenv("ENABLE_SCHEDULER", "false").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
-        logger.info(
-            "Scheduler started ✅ — Weekly sync: Mon 2am UTC"
-        )
-
-    except Exception as exc:
-
-        logger.error(
-            "Scheduler failed to start: %s",
-            exc,
-        )
+    if scheduler_enabled:
+        try:
+            start_scheduler()
+            logger.info("Scheduler started — Weekly sync: Mon 2am UTC")
+        except Exception as exc:
+            logger.error("Scheduler failed to start: %s", exc)
+    else:
+        logger.info("In-process scheduler disabled (ENABLE_SCHEDULER != true)")
 
     yield
 
-    # Shutdown scheduler
-    try:
-        stop_scheduler()
+    if scheduler_enabled:
+        try:
+            stop_scheduler()
+        except Exception:
+            pass
 
-    except Exception:
-        pass
-
-    logger.info(
-        "DataAgent X API shutting down..."
-    )
+    logger.info("DataAgent X API shutting down...")
 
 
 # ============================================================
@@ -147,7 +122,7 @@ is_prod = os.getenv("ENV") == "production"
 
 app = FastAPI(
     title="DataAgent X API",
-    version="2.3-prod",
+    version="2.4-prod",
     lifespan=lifespan,
     docs_url=None if is_prod else "/docs",
     redoc_url=None if is_prod else "/redoc",
@@ -165,10 +140,7 @@ app.state.limiter = limiter
 # CORS
 # ============================================================
 
-cors_raw = os.getenv(
-    "CORS_ORIGINS",
-    "*",
-)
+cors_raw = os.getenv("CORS_ORIGINS", "*")
 
 cors_origins = [
     origin.strip()
@@ -179,11 +151,7 @@ cors_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_credentials=(
-        False
-        if "*" in cors_origins
-        else True
-    ),
+    allow_credentials=(False if "*" in cors_origins else True),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -193,18 +161,13 @@ app.add_middleware(
 # RATE LIMITING MIDDLEWARE
 # ============================================================
 
-app.add_middleware(
-    SlowAPIMiddleware
-)
-
+app.add_middleware(SlowAPIMiddleware)
 
 app.add_exception_handler(
     RateLimitExceeded,
     lambda request, exc: JSONResponse(
         status_code=429,
-        content={
-            "message": "Too many requests. Please slow down."
-        },
+        content={"message": "Too many requests. Please slow down."},
     ),
 )
 
@@ -214,57 +177,27 @@ app.add_exception_handler(
 # ============================================================
 
 @app.middleware("http")
-async def log_requests(
-    request: Request,
-    call_next,
-):
+async def log_requests(request: Request, call_next):
     request_id = str(uuid.uuid4())[:8]
-
     request.state.request_id = request_id
-
     start = time.time()
 
-    logger.info(
-        "[%s] → %s %s",
-        request_id,
-        request.method,
-        request.url.path,
-    )
+    logger.info("[%s] -> %s %s", request_id, request.method, request.url.path)
 
     try:
-
         response = await call_next(request)
-
-        elapsed_ms = (
-            time.time() - start
-        ) * 1000
-
+        elapsed_ms = (time.time() - start) * 1000
         logger.info(
-            "[%s] ← %s (%.0fms)",
+            "[%s] <- %s (%.0fms)",
             request_id,
             response.status_code,
             elapsed_ms,
         )
-
-        response.headers[
-            "X-Request-ID"
-        ] = request_id
-
+        response.headers["X-Request-ID"] = request_id
         return response
-
     except Exception as exc:
-
-        elapsed_ms = (
-            time.time() - start
-        ) * 1000
-
-        logger.error(
-            "[%s] ✗ %s (%.0fms)",
-            request_id,
-            exc,
-            elapsed_ms,
-        )
-
+        elapsed_ms = (time.time() - start) * 1000
+        logger.error("[%s] !! %s (%.0fms)", request_id, exc, elapsed_ms)
         raise
 
 
@@ -273,24 +206,9 @@ async def log_requests(
 # ============================================================
 
 @app.exception_handler(Exception)
-async def global_error(
-    request: Request,
-    exc: Exception,
-):
-
-    request_id = getattr(
-        request.state,
-        "request_id",
-        "?",
-    )
-
-    logger.error(
-        "[%s] Crash: %s",
-        request_id,
-        exc,
-        exc_info=True,
-    )
-
+async def global_error(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", "?")
+    logger.error("[%s] Crash: %s", request_id, exc, exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
@@ -306,16 +224,14 @@ async def global_error(
 
 @app.get("/")
 def home():
-
     return {
         "status": "DataAgent X running",
-        "version": "2.3-prod",
+        "version": "2.4-prod",
     }
 
 
 @app.get("/health")
 def health():
-
     return {
         "status": "ok",
         "timestamp": time.time(),
@@ -326,50 +242,11 @@ def health():
 # ROUTES
 # ============================================================
 
-app.include_router(
-    analyze_router,
-    prefix="/analyze",
-    tags=["ML"],
-)
-
-app.include_router(
-    chat_router,
-    prefix="/chat",
-    tags=["Chat"],
-)
-
-app.include_router(
-    upload_router,
-    prefix="/upload",
-    tags=["Upload"],
-)
-
-app.include_router(
-    alerts_router,
-    prefix="/alerts",
-    tags=["Alerts"],
-)
-
-app.include_router(
-    shopify_router,
-    prefix="/shopify",
-    tags=["Shopify"],
-)
-
-app.include_router(
-    export_router,
-    prefix="/export",
-    tags=["Export"],
-)
-
-app.include_router(
-    billing_router,
-    prefix="/billing",
-    tags=["Billing"],
-)
-
-app.include_router(
-    referrals_router,
-    prefix="/referrals",
-    tags=["Referrals"],
-)
+app.include_router(analyze_router, prefix="/analyze", tags=["ML"])
+app.include_router(chat_router, prefix="/chat", tags=["Chat"])
+app.include_router(upload_router, prefix="/upload", tags=["Upload"])
+app.include_router(alerts_router, prefix="/alerts", tags=["Alerts"])
+app.include_router(shopify_router, prefix="/shopify", tags=["Shopify"])
+app.include_router(export_router, prefix="/export", tags=["Export"])
+app.include_router(billing_router, prefix="/billing", tags=["Billing"])
+app.include_router(referrals_router, prefix="/referrals", tags=["Referrals"])

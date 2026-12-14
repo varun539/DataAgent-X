@@ -30,6 +30,7 @@ import pandas as pd
 from app.services.ai import generate_ai_summary, generate_ai_recommendations
 from app.services.alerts import generate_alerts
 from app.services.churn import build_customer_features, explain_churn_risk
+from app.core.concurrency import get_ml_semaphore
 from app.services.ml import (
     detect_industry, detect_leakage, detect_problem_type, detect_target,
     generate_action_panel, generate_driver_insights, generate_recommendations,
@@ -311,6 +312,58 @@ def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
         df["revenue"] = unit_price * quantity
 
     return df
+
+
+def _compute_profit_summary(df: pd.DataFrame, rev_col: str | None) -> dict[str, Any]:
+    """Compute Gross -> Discounts -> Refunds -> Net Revenue -> COGS/Fees -> Net Profit waterfall."""
+    order_df = _order_level_metrics(df, rev_col)
+    source = order_df if not order_df.empty else df
+
+    def _col_sum(candidates: list[str]) -> float:
+        for col in candidates:
+            if col in source.columns:
+                vals = pd.to_numeric(source[col], errors="coerce").dropna()
+                if not vals.empty:
+                    return float(vals.sum())
+        return 0.0
+
+    collected_rev = _col_sum(["_metric_revenue", rev_col or "revenue", "revenue", "total_price"])
+    discounts = _col_sum(["total_discounts", "discount_amount", "discounts", "discount"])
+    refunds = _col_sum(["refunded_amount", "refund_amount", "refunds", "returns"])
+    taxes = _col_sum(["total_tax", "tax", "taxes"])
+    cogs = _col_sum(["cogs", "cost_of_goods_sold", "product_cost", "cost"])
+    gateway_fees = _col_sum(["estimated_gateway_fees", "gateway_fees", "processing_fees", "fees"])
+
+    gross_rev = _col_sum(["gross_revenue"])
+    if gross_rev <= 0:
+        gross_rev = collected_rev + discounts
+
+    net_rev = max(0.0, collected_rev - refunds - taxes)
+    if gateway_fees <= 0 and collected_rev > 0:
+        # Estimate standard card processing (~2.9% + $0.30/order) when fee column is absent
+        order_count = len(source)
+        gateway_fees = round((collected_rev * 0.029) + (order_count * 0.30), 2)
+
+    net_profit = round(net_rev - cogs - gateway_fees, 2)
+    net_margin_pct = round((net_profit / net_rev * 100), 1) if net_rev > 0 else 0.0
+    refund_rate_pct = round((refunds / gross_rev * 100), 1) if gross_rev > 0 else 0.0
+    discount_rate_pct = round((discounts / gross_rev * 100), 1) if gross_rev > 0 else 0.0
+
+    return {
+        "gross_revenue": round(gross_rev, 2),
+        "total_discounts": round(discounts, 2),
+        "total_refunds": round(refunds, 2),
+        "total_taxes": round(taxes, 2),
+        "net_revenue": round(net_rev, 2),
+        "cogs": round(cogs, 2),
+        "has_actual_cogs": cogs > 0,
+        "estimated_gateway_fees": round(gateway_fees, 2),
+        "net_profit": net_profit,
+        "net_margin_pct": net_margin_pct,
+        "refund_rate_pct": refund_rate_pct,
+        "discount_rate_pct": discount_rate_pct,
+    }
+
 
 def _detect_currency(df: pd.DataFrame) -> str:
     cols = " ".join(df.columns).lower()
@@ -803,9 +856,10 @@ async def analyze_dataframe(
         logger.info("[%s] Problem: %s | data_type: %s", report_id, problem_type, data_type)
 
         try:
-            model_name, score, model, metrics = await asyncio.to_thread(
-                train_models, X, y, problem_type, data_type
-            )
+            async with get_ml_semaphore():
+                model_name, score, model, metrics = await asyncio.to_thread(
+                    train_models, X, y, problem_type, data_type
+                )
         except Exception as exc:
             logger.exception("[%s] Training failed", report_id)
             return {"success": False, "error": str(exc), "stage": "model_training"}
@@ -930,9 +984,10 @@ async def analyze_dataframe(
                         errors="ignore",
                     )
                     if not X_c.empty:
-                        _, _, churn_model, _ = await asyncio.to_thread(
-                            train_models, X_c, y_c, "classification", "cross_section"
-                        )
+                        async with get_ml_semaphore():
+                            _, _, churn_model, _ = await asyncio.to_thread(
+                                train_models, X_c, y_c, "classification", "cross_section"
+                            )
                         probs = (
                             churn_model.predict_proba(X_c)[:, 1]
                             if hasattr(churn_model, "predict_proba")
@@ -1027,6 +1082,28 @@ async def analyze_dataframe(
 
         # ── 12. Money leaks ───────────────────────
         money_leaks: list[dict] = []
+
+        profit_summary = _compute_profit_summary(orig_df, rev_col)
+
+        if profit_summary["refund_rate_pct"] > 8.0:
+            money_leaks.append({
+                "severity": "high",
+                "title": "High Refund Rate Erosion",
+                "message": (
+                    f"Refunds consumed {profit_summary['refund_rate_pct']}% of gross sales "
+                    f"({profit_summary['total_refunds']:,.2f} lost). Inspect top-refunded SKUs and sizing/quality notes."
+                ),
+            })
+
+        if profit_summary["discount_rate_pct"] > 15.0:
+            money_leaks.append({
+                "severity": "medium",
+                "title": "Heavy Discount Margin Erosion",
+                "message": (
+                    f"Discounts reduced gross revenue by {profit_summary['discount_rate_pct']}% "
+                    f"({profit_summary['total_discounts']:,.2f} given away). Tighten promo code thresholds."
+                ),
+            })
 
         if _has_reliable_repeat_rate_data(orig_df) and repeat_rate < 25:
             money_leaks.append({
@@ -1171,6 +1248,7 @@ async def analyze_dataframe(
             "feature_importance":       feature_imp,
             "correlations":             correlations,
             "money_leaks":              money_leaks,
+            "profit_summary":           profit_summary,
 
             # ── Revenue / Forecast ──
             "forecast":                 forecast,

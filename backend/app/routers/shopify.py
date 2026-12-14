@@ -1,20 +1,9 @@
-"""
-backend/app/routers/shopify.py  (production-ready)
-
-Fixed:
-  1. HMAC verification — Shopify wants percent-encode only unreserved chars
-     Old: urllib.parse.quote(value, safe='') over-encodes and breaks HMAC
-     Fix: use urllib.parse.quote(value, safe='-_.~') per RFC 3986
-  2. Auto-sync triggered after OAuth callback — was missing
-     Now: after token saved, immediately kicks off background sync
-  3. connected redirect — changed connected=1 to connected=true
-     Dashboard checks searchParams.get('connected') which is truthy either way
-     but 'true' is more explicit and readable
-  4. net_revenue column — removed ambiguous pandas conditional
-  5. _run_sync_pipeline — wrapped asyncio loop in try/finally properly
-  6. disconnect — returns 200 even if store not found (idempotent DELETE)
-  7. sync-status — cleaner response shape matching frontend expectations
-  8. Supabase errors now logged with context, not swallowed silently
+﻿"""
+backend/app/routers/shopify.py (production-ready)
+Includes:
+- Encrypted access token storage at rest (Fernet)
+- Financial waterfall fields (gross, discounts, refunds, gateway fees, net profit)
+- Shopify App Uninstalled + mandatory GDPR compliance webhooks
 """
 from __future__ import annotations
 
@@ -32,13 +21,14 @@ from typing import Any, Optional
 import pandas as pd
 import requests
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from supabase import create_client
 
-from app.services.analyzer import analyze_dataframe
 from app.core.auth import get_current_user_id
+from app.core.crypto import decrypt_token, encrypt_token
 from app.core.rate_limit import limiter
 from app.routers.billing import check_usage_limit
+from app.services.analyzer import analyze_dataframe
 from app.services.shopify import (
     fetch_shopify_customers,
     fetch_shopify_orders,
@@ -49,23 +39,17 @@ from app.services.shopify import (
 logger = logging.getLogger("dataagentx.shopify")
 router = APIRouter()
 
-# ─────────────────────────────────────────────
-# CONFIG
-# ─────────────────────────────────────────────
-SHOPIFY_API_KEY     = os.getenv("SHOPIFY_API_KEY", "")
-SHOPIFY_API_SECRET  = os.getenv("SHOPIFY_API_SECRET", "")
-SHOPIFY_API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2025-01")
-APP_HOST            = os.getenv("APP_HOST", "http://localhost:8000")
-FRONTEND_URL        = os.getenv("FRONTEND_URL", "http://localhost:3000")
-SYNC_DAYS_BACK      = int(os.getenv("SHOPIFY_SYNC_DAYS_BACK", "90"))
-SYNC_MAX_ORDERS     = int(os.getenv("SHOPIFY_SYNC_MAX_ORDERS", "5000"))
+SHOPIFY_API_KEY = os.getenv("SHOPIFY_API_KEY", "")
+SHOPIFY_API_SECRET = os.getenv("SHOPIFY_API_SECRET", "")
+SHOPIFY_API_VERSION = os.getenv("SHOPIFY_API_VERSION", "2026-10")
+APP_HOST = os.getenv("APP_HOST", "http://localhost:8000")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+SYNC_DAYS_BACK = int(os.getenv("SHOPIFY_SYNC_DAYS_BACK", "90"))
+SYNC_MAX_ORDERS = int(os.getenv("SHOPIFY_SYNC_MAX_ORDERS", "5000"))
 
 SHOPIFY_SCOPES = "read_orders,read_customers,read_products"
 
 
-# ─────────────────────────────────────────────
-# SUPABASE
-# ─────────────────────────────────────────────
 def _get_supabase_admin():
     url = os.getenv("SUPABASE_URL") or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
@@ -74,9 +58,6 @@ def _get_supabase_admin():
     return create_client(url, key)
 
 
-# ─────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────
 def _normalize_shop(shop: str) -> str:
     shop = (shop or "").strip().lower()
     shop = shop.replace("https://", "").replace("http://", "").rstrip("/")
@@ -84,36 +65,32 @@ def _normalize_shop(shop: str) -> str:
 
 
 def _verify_shopify_hmac(query_params: dict[str, Any], secret: str) -> bool:
-    """
-    Verify Shopify OAuth callback HMAC.
-
-    FIX: Shopify percent-encodes using RFC 3986 unreserved chars (safe='-_.~').
-    Old code used safe='' which over-encoded characters and caused HMAC mismatches.
-    Reference: https://shopify.dev/docs/apps/auth/oauth/getting-started#step-2-verify-the-installation-request
-    """
     hmac_received = query_params.get("hmac", "")
     if not hmac_received:
         return False
 
     params = {k: v for k, v in query_params.items() if k not in ("hmac", "signature")}
-
-    # Build the message: percent-encode each value, sort by key
     message = "&".join(
         f"{urllib.parse.quote(str(k), safe='-_.~')}={urllib.parse.quote(str(v), safe='-_.~')}"
         for k, v in sorted(params.items())
     )
-
     calculated = hmac.new(
         secret.encode("utf-8"),
         message.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-
     return hmac.compare_digest(calculated, hmac_received)
 
 
+def _verify_webhook_hmac(raw_body: bytes, hmac_header: str, secret: str) -> bool:
+    if not hmac_header or not secret:
+        return False
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).digest()
+    computed = base64.b64encode(digest).decode("utf-8")
+    return hmac.compare_digest(computed, hmac_header.strip())
+
+
 def _encode_state(payload: dict[str, Any]) -> str:
-    """Create a signed, short-lived OAuth state value."""
     if not SHOPIFY_API_SECRET:
         raise RuntimeError("SHOPIFY_API_SECRET not configured")
 
@@ -131,7 +108,6 @@ def _encode_state(payload: dict[str, Any]) -> str:
 
 
 def _decode_state(state: str) -> dict[str, Any]:
-    """Verify and decode a short-lived signed OAuth state value."""
     if not SHOPIFY_API_SECRET:
         raise RuntimeError("SHOPIFY_API_SECRET not configured")
 
@@ -161,9 +137,7 @@ def _decode_state(state: str) -> dict[str, Any]:
 
 
 def _require_product_access(user_id: str) -> dict[str, Any]:
-    """Block expired unpaid users while preserving paid-plan quota rules."""
     access = check_usage_limit(user_id)
-
     if access.get("trial_expired") is True or access.get("plan") == "unknown":
         raise HTTPException(
             status_code=403,
@@ -176,12 +150,10 @@ def _require_product_access(user_id: str) -> dict[str, Any]:
                 ),
             },
         )
-
     return access
 
 
 def _require_pro_shopify_access(user_id: str) -> dict[str, Any]:
-    """Shopify sync requires an active Pro plan."""
     access = _require_product_access(user_id)
     if access.get("plan") != "pro":
         raise HTTPException(
@@ -194,28 +166,28 @@ def _require_pro_shopify_access(user_id: str) -> dict[str, Any]:
     return access
 
 
-
 def _build_auth_url(shop: str, state: str) -> str:
     redirect_uri = f"{FRONTEND_URL}/api/shopify/callback"
     params = {
-        "client_id":    SHOPIFY_API_KEY,
-        "scope":        SHOPIFY_SCOPES,
+        "client_id": SHOPIFY_API_KEY,
+        "scope": SHOPIFY_SCOPES,
         "redirect_uri": redirect_uri,
-        "state":        state,
+        "state": state,
     }
     return f"https://{shop}/admin/oauth/authorize?{urllib.parse.urlencode(params)}"
 
 
 def _upsert_connection(*, shop: str, access_token: str, user_id: str) -> None:
     supabase = _get_supabase_admin()
+    encrypted = encrypt_token(access_token)
     supabase.table("shopify_connections").upsert(
         {
-            "shop":          shop,
-            "access_token":  access_token,   # store encrypted in prod via Supabase Vault
-            "user_id":       user_id,
-            "sync_enabled":  True,
-            "updated_at":    datetime.now(timezone.utc).isoformat(),
-            "last_sync_at":  None,
+            "shop": shop,
+            "access_token": encrypted,
+            "user_id": user_id,
+            "sync_enabled": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "last_sync_at": None,
         },
         on_conflict="shop",
     ).execute()
@@ -224,14 +196,16 @@ def _upsert_connection(*, shop: str, access_token: str, user_id: str) -> None:
 def _create_sync_job(*, shop: str, user_id: str, sync_type: str) -> str:
     supabase = _get_supabase_admin()
     job_id = f"job_{os.urandom(8).hex()}"
-    supabase.table("sync_jobs").insert({
-        "id":         job_id,
-        "shop":       shop,
-        "user_id":    user_id,
-        "status":     "pending",
-        "sync_type":  sync_type,
-        "started_at": datetime.now(timezone.utc).isoformat(),
-    }).execute()
+    supabase.table("sync_jobs").insert(
+        {
+            "id": job_id,
+            "shop": shop,
+            "user_id": user_id,
+            "status": "pending",
+            "sync_type": sync_type,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+    ).execute()
     return job_id
 
 
@@ -244,15 +218,15 @@ def _update_sync_job(
 ) -> None:
     supabase = _get_supabase_admin()
     update: dict[str, Any] = {
-        "status":     status,
+        "status": status,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     if report_id:
-        update["report_id"]    = report_id
+        update["report_id"] = report_id
         update["completed_at"] = datetime.now(timezone.utc).isoformat()
     if error:
         update["error_message"] = error[:500]
-        update["completed_at"]  = datetime.now(timezone.utc).isoformat()
+        update["completed_at"] = datetime.now(timezone.utc).isoformat()
     try:
         supabase.table("sync_jobs").update(update).eq("id", job_id).execute()
     except Exception as exc:
@@ -260,63 +234,69 @@ def _update_sync_job(
 
 
 def _build_order_dataframe(orders: list[dict[str, Any]]) -> pd.DataFrame:
-    """Convert Shopify orders list to ML-ready DataFrame."""
+    """Convert Shopify orders list to ML-ready DataFrame with true profit columns."""
     if not orders:
         return pd.DataFrame()
 
     df = pd.DataFrame(orders).copy()
 
-    df = df.rename(columns={
-        "created_at":    "order_date",
-        "total_price":   "revenue",
-        "subtotal_price":"basket_value",
-    })
+    df = df.rename(
+        columns={
+            "created_at": "order_date",
+            "total_price": "revenue",
+            "subtotal_price": "basket_value",
+        }
+    )
 
-    # Numeric coercion
-    for col in ("revenue", "basket_value", "customer_total_spent"):
+    numeric_cols = (
+        "revenue",
+        "basket_value",
+        "total_discounts",
+        "total_tax",
+        "total_shipping",
+        "refunded_amount",
+        "customer_total_spent",
+    )
+    for col in numeric_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+        else:
+            df[col] = 0.0
 
     for col in ("customer_orders_count", "item_count"):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
 
-    # Date features
     if "order_date" in df.columns:
         df["order_date"] = pd.to_datetime(df["order_date"], errors="coerce", utc=True)
-        df["order_day"]     = df["order_date"].dt.date.astype(str)
-        df["order_month"]   = df["order_date"].dt.to_period("M").astype(str)
+        df["order_day"] = df["order_date"].dt.date.astype(str)
+        df["order_month"] = df["order_date"].dt.to_period("M").astype(str)
         df["order_weekday"] = df["order_date"].dt.day_name()
-        df["order_hour"]    = df["order_date"].dt.hour.fillna(0).astype(int)
+        df["order_hour"] = df["order_date"].dt.hour.fillna(0).astype(int)
 
-    # String cleanup
     if "customer_id" in df.columns:
         df["customer_id"] = df["customer_id"].astype(str)
-    for col in ("financial_status", "fulfillment_status", "currency"):
+    for col in ("financial_status", "fulfillment_status", "currency", "payment_gateway"):
         if col in df.columns:
             df[col] = df[col].fillna("unknown").astype(str)
 
-    # FIX: was ambiguous conditional — now explicit
-    if "revenue" in df.columns:
-        df["net_revenue"] = df["revenue"].copy()
-    else:
-        df["net_revenue"] = 0.0
+    # Gross sales before discounts, net revenue after refunds & tax, and estimated gateway fees (~2.9% + $0.30)
+    df["gross_revenue"] = (df["revenue"] + df["total_discounts"]).clip(lower=0.0)
+    df["net_revenue"] = (df["revenue"] - df["refunded_amount"] - df["total_tax"]).clip(lower=0.0)
+    df["estimated_gateway_fees"] = ((df["revenue"] * 0.029) + 0.30).where(df["revenue"] > 0, 0.0).round(2)
 
     return df
 
 
-# ─────────────────────────────────────────────
-# OAUTH START
-# ─────────────────────────────────────────────
+# ------------------------------------------------------------------
+# OAUTH START & CALLBACK
+# ------------------------------------------------------------------
 @router.get("/auth")
 def shopify_auth(
     shop: str = Query(..., description="e.g. my-store.myshopify.com"),
     user_id: Optional[str] = Query(None),
     current_user_id: str = Depends(get_current_user_id),
 ):
-    # Never trust a browser-supplied user_id for authorization.
-    # Keep the query parameter for backwards compatibility, but require it
-    # to match the authenticated user when supplied.
     if user_id and user_id != current_user_id:
         raise HTTPException(403, "Access denied")
 
@@ -330,25 +310,24 @@ def shopify_auth(
     if not SHOPIFY_API_SECRET:
         raise HTTPException(500, "SHOPIFY_API_SECRET not configured")
 
-    state = _encode_state({
-        "user_id": current_user_id,
-        "nonce": os.urandom(16).hex(),
-        "shop": shop,
-    })
+    state = _encode_state(
+        {
+            "user_id": current_user_id,
+            "nonce": os.urandom(16).hex(),
+            "shop": shop,
+        }
+    )
     auth_url = _build_auth_url(shop, state)
     logger.info("OAuth start: %s (user=%s)", shop, current_user_id)
     return RedirectResponse(url=auth_url, status_code=302)
 
 
-# ─────────────────────────────────────────────
-# OAUTH CALLBACK
-# ─────────────────────────────────────────────
 @router.get("/callback")
 async def shopify_callback(
     request: Request,
     background_tasks: BackgroundTasks,
-    shop:  str = Query(...),
-    code:  str = Query(...),
+    shop: str = Query(...),
+    code: str = Query(...),
     state: str = Query(...),
 ):
     shop = _normalize_shop(shop)
@@ -356,7 +335,6 @@ async def shopify_callback(
     if not SHOPIFY_API_SECRET or not SHOPIFY_API_KEY:
         raise HTTPException(500, "Shopify API credentials not configured")
 
-    # ── HMAC verification (FIX: correct percent-encoding) ──
     if not _verify_shopify_hmac(dict(request.query_params), SHOPIFY_API_SECRET):
         logger.error("HMAC verification failed for %s", shop)
         return RedirectResponse(
@@ -364,7 +342,6 @@ async def shopify_callback(
             status_code=302,
         )
 
-    # ── Decode + verify signed state ──
     try:
         state_data = _decode_state(state)
         user_id = str(state_data.get("user_id", "")).strip()
@@ -372,8 +349,6 @@ async def shopify_callback(
         if not user_id or not state_shop or state_shop != shop:
             raise ValueError("OAuth state user/shop mismatch")
 
-        # Expired trials must not be able to finish an OAuth flow that was
-        # started earlier. Check access again at callback time.
         _require_pro_shopify_access(user_id)
     except HTTPException as exc:
         logger.warning("Shopify OAuth blocked for %s: %s", shop, exc.detail)
@@ -388,14 +363,13 @@ async def shopify_callback(
             status_code=302,
         )
 
-    # ── Token exchange ──
     try:
         resp = requests.post(
             f"https://{shop}/admin/oauth/access_token",
             json={
-                "client_id":     SHOPIFY_API_KEY,
+                "client_id": SHOPIFY_API_KEY,
                 "client_secret": SHOPIFY_API_SECRET,
-                "code":          code,
+                "code": code,
             },
             timeout=30,
         )
@@ -408,26 +382,22 @@ async def shopify_callback(
             status_code=302,
         )
 
-    # ── Save connection ──
     try:
         _upsert_connection(shop=shop, access_token=access_token, user_id=user_id)
-        logger.info("Connected: %s (user=%s)", shop, user_id)
-    except Exception as exc:
+        logger.info("Connected (encrypted): %s (user=%s)", shop, user_id)
+    except Exception:
         logger.exception("Failed to save connection for %s", shop)
         return RedirectResponse(
             url=f"{FRONTEND_URL}/dashboard?error=save_failed",
             status_code=302,
         )
 
-    # FIX: Auto-trigger sync immediately after connect
-    # User connects once → data appears automatically, no manual sync needed
     try:
         job_id = _create_sync_job(shop=shop, user_id=user_id, sync_type="full")
         background_tasks.add_task(_run_sync_pipeline, job_id, shop, access_token, user_id)
         logger.info("Auto-sync queued: %s job=%s", shop, job_id)
     except Exception as exc:
         logger.warning("Auto-sync failed to queue for %s: %s", shop, exc)
-        job_id = None
 
     return RedirectResponse(
         url=f"{FRONTEND_URL}/dashboard?connected=true&shop={urllib.parse.quote(shop)}",
@@ -435,9 +405,9 @@ async def shopify_callback(
     )
 
 
-# ─────────────────────────────────────────────
-# MANUAL SYNC TRIGGER
-# ─────────────────────────────────────────────
+# ------------------------------------------------------------------
+# SYNC ENDPOINTS & PIPELINE
+# ------------------------------------------------------------------
 @router.post("/sync")
 @limiter.limit("5/minute")
 async def trigger_sync(
@@ -469,7 +439,7 @@ async def trigger_sync(
     if not connection.get("sync_enabled", True):
         raise HTTPException(403, "Sync is disabled for this store.")
 
-    access_token = connection["access_token"]
+    access_token = decrypt_token(connection["access_token"])
     job_id = _create_sync_job(
         shop=shop,
         user_id=current_user_id,
@@ -483,12 +453,7 @@ async def trigger_sync(
         access_token,
         current_user_id,
     )
-    logger.info(
-        "Manual sync queued: %s job=%s user=%s",
-        shop,
-        job_id,
-        current_user_id,
-    )
+    logger.info("Manual sync queued: %s job=%s user=%s", shop, job_id, current_user_id)
 
     return {
         "success": True,
@@ -499,9 +464,6 @@ async def trigger_sync(
     }
 
 
-# ─────────────────────────────────────────────
-# SYNC STATUS
-# ─────────────────────────────────────────────
 @router.get("/sync-status")
 async def sync_status(
     job_id: str = Query(...),
@@ -540,16 +502,13 @@ async def sync_status(
         raise HTTPException(500, f"Failed to fetch status: {exc}")
 
 
-# ─────────────────────────────────────────────
-# BACKGROUND SYNC PIPELINE
-# ─────────────────────────────────────────────
 def _run_sync_pipeline(
     job_id: str,
     shop: str,
     access_token: str,
     user_id: str,
 ) -> bool:
-    """Fetch orders → ML analysis → save report → update job status."""
+    """Fetch orders -> ML & Profit analysis -> save report -> update job status."""
 
     def _safe_update(status: str, report_id: Optional[str] = None, error: Optional[str] = None):
         try:
@@ -558,34 +517,37 @@ def _run_sync_pipeline(
             logger.error("[%s] Could not update job status: %s", job_id, exc)
 
     try:
-        # Re-check product access because this job can run asynchronously
-        # after the user starts it. An expired unpaid account must not finish
-        # a background sync and create fresh report data.
         _require_pro_shopify_access(user_id)
+        plain_token = decrypt_token(access_token)
 
         _safe_update("running")
         logger.info("[%s] Sync pipeline started for %s", job_id, shop)
 
-        # Test connection
-        health = test_connection(shop, access_token)
+        health = test_connection(shop, plain_token)
         if not health.get("connected"):
             raise RuntimeError(f"Shopify connection test failed: {health.get('error', 'unknown')}")
 
-        # Fetch data
-        orders    = fetch_shopify_orders(
-            shop=shop, access_token=access_token,
-            days_back=SYNC_DAYS_BACK, max_orders=SYNC_MAX_ORDERS,
+        orders = fetch_shopify_orders(
+            shop=shop,
+            access_token=plain_token,
+            days_back=SYNC_DAYS_BACK,
+            max_orders=SYNC_MAX_ORDERS,
             include_customer=True,
         )
-        customers = fetch_shopify_customers(shop, access_token)
-        products  = fetch_shopify_products(shop, access_token)
+        customers = fetch_shopify_customers(shop, plain_token)
+        products = fetch_shopify_products(shop, plain_token)
 
-        logger.info("[%s] Fetched: %d orders, %d customers, %d products",
-                    job_id, len(orders), len(customers), len(products))
+        logger.info(
+            "[%s] Fetched: %d orders, %d customers, %d products",
+            job_id,
+            len(orders),
+            len(customers),
+            len(products),
+        )
 
         if not orders:
             _safe_update("completed", error="No orders found in the sync window")
-            return
+            return False
 
         df = _build_order_dataframe(orders)
         if df.empty:
@@ -593,7 +555,6 @@ def _run_sync_pipeline(
 
         report_id = f"rep_{os.urandom(8).hex()}"
 
-        # Run analysis in new event loop (background task = sync context)
         loop = asyncio.new_event_loop()
         try:
             asyncio.set_event_loop(loop)
@@ -604,9 +565,9 @@ def _run_sync_pipeline(
                     filename=f"{shop}_sync",
                     metadata={
                         "report_id": report_id,
-                        "shop":      shop,
-                        "user_id":   user_id,
-                        "job_id":    job_id,
+                        "shop": shop,
+                        "user_id": user_id,
+                        "job_id": job_id,
                     },
                 )
             )
@@ -614,69 +575,51 @@ def _run_sync_pipeline(
             loop.close()
             asyncio.set_event_loop(None)
 
-        # Attach Shopify snapshot metadata
         snapshot = {
-            "orders_count":    len(orders),
+            "orders_count": len(orders),
             "customers_count": len(customers),
-            "products_count":  len(products),
-            "synced_at":       datetime.now(timezone.utc).isoformat(),
+            "products_count": len(products),
+            "synced_at": datetime.now(timezone.utc).isoformat(),
         }
         result.setdefault("_meta", {})
         result["_meta"]["shopify_snapshot"] = snapshot
         result["_meta"]["risk_tracking_schema"] = 1
 
-        # Re-check immediately before persisting protected report data.
         _require_product_access(user_id)
 
-        # Keep the complete tracking population out of report JSON.
         tracking_records = result.pop("high_risk_customer_tracking", []) or []
 
-        # Save report
         supabase = _get_supabase_admin()
-        supabase.table("reports").insert({
-            "id":          report_id,
-            "shop":        shop,
-            "user_id":     user_id,
-            "job_id":      job_id,
-            "report_type": "shopify_auto",
-            "report_data": result,
-            "created_at":  result.get("_meta", {}).get(
-                "created_at", datetime.now(timezone.utc).isoformat()
-            ),
-        }).execute()
+        supabase.table("reports").insert(
+            {
+                "id": report_id,
+                "shop": shop,
+                "user_id": user_id,
+                "job_id": job_id,
+                "report_type": "shopify_auto",
+                "report_data": result,
+                "created_at": result.get("_meta", {}).get(
+                    "created_at", datetime.now(timezone.utc).isoformat()
+                ),
+            }
+        ).execute()
 
-        # Persist the complete tracking population separately.
-        # Treat a tracking-write failure as a failed sync, not a successful one.
         try:
             from app.services.risk_tracking import replace_risk_tracking
-            replace_risk_tracking(
-                supabase, report_id, user_id, tracking_records
-            )
+            replace_risk_tracking(supabase, report_id, user_id, tracking_records)
         except Exception as tracking_exc:
-            logger.exception(
-                "[%s] Failed to persist private tracking for report %s",
-                job_id,
-                report_id,
-            )
+            logger.exception("[%s] Failed to persist private tracking for report %s", job_id, report_id)
             try:
-                # Cascading deletion also removes partially written tracking rows.
-                supabase.table("reports").delete().eq(
-                    "id", report_id
-                ).eq("user_id", user_id).execute()
+                supabase.table("reports").delete().eq("id", report_id).eq("user_id", user_id).execute()
             except Exception:
-                logger.exception(
-                    "[%s] Could not remove incomplete report %s",
-                    job_id,
-                    report_id,
-                )
-            raise RuntimeError(
-                f"Private risk tracking persistence failed for {report_id}"
-            ) from tracking_exc
+                logger.exception("[%s] Could not remove incomplete report %s", job_id, report_id)
+            raise RuntimeError(f"Private risk tracking persistence failed for {report_id}") from tracking_exc
 
-        # Update last sync time
-        supabase.table("shopify_connections").update({
-            "last_sync_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("shop", shop).execute()
+        supabase.table("shopify_connections").update(
+            {
+                "last_sync_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).eq("shop", shop).execute()
 
         _safe_update("completed", report_id=report_id)
         logger.info("[%s] Done. report_id=%s", job_id, report_id)
@@ -688,9 +631,9 @@ def _run_sync_pipeline(
         return False
 
 
-# ─────────────────────────────────────────────
-# STORE LISTING
-# ─────────────────────────────────────────────
+# ------------------------------------------------------------------
+# STORE LISTING, DISCONNECT & MANUAL IMPORT
+# ------------------------------------------------------------------
 @router.get("/stores")
 async def list_stores(
     user_id: Optional[str] = Query(None),
@@ -715,18 +658,11 @@ async def list_stores(
         raise HTTPException(500, f"Failed to list stores: {exc}")
 
 
-# ─────────────────────────────────────────────
-# DISCONNECT
-# ─────────────────────────────────────────────
 @router.post("/disconnect")
 async def disconnect_store(
     payload: dict[str, Any],
     current_user_id: str = Depends(get_current_user_id),
 ):
-    """
-    Disconnect Shopify store and remove saved token.
-    Idempotent — returns success even if not found (already disconnected).
-    """
     _require_product_access(current_user_id)
 
     shop = _normalize_shop(payload.get("shop", ""))
@@ -757,9 +693,6 @@ async def disconnect_store(
         raise HTTPException(500, f"Disconnect failed: {exc}")
 
 
-# ─────────────────────────────────────────────
-# MANUAL IMPORT (DEV/TESTING)
-# ─────────────────────────────────────────────
 @router.get("/import")
 async def manual_import(
     shop: str = Query(...),
@@ -785,7 +718,7 @@ async def manual_import(
         if not rows:
             raise HTTPException(404, "No connection found. Run /shopify/auth first.")
 
-        token = rows[0]["access_token"]
+        token = decrypt_token(rows[0]["access_token"])
         orders = fetch_shopify_orders(shop, token)
         customers = fetch_shopify_customers(shop, token)
         products = fetch_shopify_products(shop, token)
@@ -805,3 +738,76 @@ async def manual_import(
     except Exception as exc:
         logger.exception("Manual import failed for %s", shop)
         raise HTTPException(500, f"Import failed: {exc}")
+
+
+# ------------------------------------------------------------------
+# SHOPIFY WEBHOOKS (APP UNINSTALLED + MANDATORY GDPR COMPLIANCE)
+# ------------------------------------------------------------------
+async def _verify_and_parse_webhook(request: Request) -> tuple[str, str, dict[str, Any]]:
+    raw_body = await request.body()
+    hmac_header = request.headers.get("X-Shopify-Hmac-Sha256", "")
+    topic = request.headers.get("X-Shopify-Topic", "")
+    shop = _normalize_shop(request.headers.get("X-Shopify-Shop-Domain", ""))
+
+    if not _verify_webhook_hmac(raw_body, hmac_header, SHOPIFY_API_SECRET):
+        logger.warning("Invalid Shopify webhook HMAC for topic=%s shop=%s", topic, shop)
+        raise HTTPException(status_code=401, detail="Invalid webhook HMAC signature")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        payload = {}
+
+    return topic, shop, payload
+
+
+@router.post("/webhooks/app-uninstalled")
+async def webhook_app_uninstalled(request: Request):
+    topic, shop, payload = await _verify_and_parse_webhook(request)
+    target_shop = shop or _normalize_shop(str(payload.get("myshopify_domain", "")))
+
+    if target_shop:
+        try:
+            supabase = _get_supabase_admin()
+            supabase.table("shopify_connections").delete().eq("shop", target_shop).execute()
+            logger.info("Webhook %s: purged connection for %s", topic, target_shop)
+        except Exception as exc:
+            logger.exception("Webhook %s failed cleanup for %s: %s", topic, target_shop, exc)
+
+    return JSONResponse({"received": True})
+
+
+@router.post("/webhooks/customers-data-request")
+async def webhook_customers_data_request(request: Request):
+    topic, shop, payload = await _verify_and_parse_webhook(request)
+    logger.info("GDPR %s received for shop=%s customer=%s", topic, shop, (payload.get("customer") or {}).get("id"))
+    return JSONResponse({"received": True})
+
+
+@router.post("/webhooks/customers-redact")
+async def webhook_customers_redact(request: Request):
+    topic, shop, payload = await _verify_and_parse_webhook(request)
+    customer_id = str((payload.get("customer") or {}).get("id") or "").strip()
+    if customer_id:
+        try:
+            supabase = _get_supabase_admin()
+            supabase.table("high_risk_customer_tracking").delete().eq("customer_id", customer_id).execute()
+            logger.info("GDPR %s: redacted customer=%s for shop=%s", topic, customer_id, shop)
+        except Exception as exc:
+            logger.warning("GDPR %s cleanup note for customer=%s: %s", topic, customer_id, exc)
+    return JSONResponse({"received": True})
+
+
+@router.post("/webhooks/shop-redact")
+async def webhook_shop_redact(request: Request):
+    topic, shop, payload = await _verify_and_parse_webhook(request)
+    target_shop = shop or _normalize_shop(str(payload.get("shop_domain", "")))
+    if target_shop:
+        try:
+            supabase = _get_supabase_admin()
+            supabase.table("shopify_connections").delete().eq("shop", target_shop).execute()
+            supabase.table("reports").delete().eq("shop", target_shop).execute()
+            logger.info("GDPR %s: purged shop data for %s", topic, target_shop)
+        except Exception as exc:
+            logger.exception("GDPR %s failed for shop=%s: %s", topic, target_shop, exc)
+    return JSONResponse({"received": True})
