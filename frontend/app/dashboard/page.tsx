@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import AICopilot from "@/components/AICopilot";
 import VipCustomers from "@/components/VipCustomers";
 import ExecutiveSummary from "@/components/ExecutiveSummary";
+import RevenueOperatorCards from "@/components/RevenueOperatorCards";
 import Discoveries from "@/components/Discoveries";
 import ReportsSidebar from "@/components/ReportsSidebar";
 import MoneyLeaks from "@/components/MoneyLeaks";
@@ -2308,6 +2309,15 @@ export default function Dashboard() {
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-5">
 
               {/* 1. AI Briefing — text is AI-written; figures are existing report values */}
+              {/* 0. AI Revenue Operator ? 3-card action layer */}
+              <RevenueOperatorCards
+                report={selectedReport}
+                riskCount={riskCount}
+                churnRisk={churnRisk}
+                isPro={userPlan === "pro"}
+                onUpgrade={() => setShowUpgrade(true)}
+              />
+
               <ExecutiveSummary
                 summary={selectedReport.ai_summary ?? ""}
                 signals={[
