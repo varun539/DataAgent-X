@@ -45,10 +45,6 @@ def _fallback(summary: str):
 # ───────── ASYNC CORE ─────────
 async def _impact_async(data_summary: str, industry: str):
 
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not key:
-        return _fallback(data_summary)
-
     persona_map = {
         "retail": "retail analyst",
         "ecommerce": "e-commerce analyst",
@@ -80,19 +76,15 @@ Respond EXACTLY in format:
 """
 
     try:
-        from openai import AsyncOpenAI
-        async with AsyncOpenAI(api_key=key) as client:
+        from app.services.llm_router import complete_chat
 
-            res = await client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=250
-            )
-
-            text = res.choices[0].message.content.strip()
-
-            return text if _valid(text) else _fallback(data_summary)
+        text, _provider = await complete_chat(
+            messages=[{"role": "user", "content": prompt}],
+            task="impact",
+            temperature=0.3,
+            max_tokens=250,
+        )
+        return text if (text and _valid(text)) else _fallback(data_summary)
 
     except Exception as e:
         logger.warning(f"Impact failed: {e}")

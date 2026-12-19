@@ -292,29 +292,15 @@ GOOD EXAMPLES:
 # ─────────────────────────────────────────────
 
 async def _call_openai(prompt: str) -> str | None:
-    key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not key:
-        return None
+    from app.services.llm_router import complete_chat
 
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-
-    try:
-        from openai import AsyncOpenAI
-
-        client = AsyncOpenAI(api_key=key)
-        res = await client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=350,
-            temperature=0.78,
-        )
-
-        content = res.choices[0].message.content
-        return content.strip() if content else None
-
-    except Exception as e:
-        logger.warning("OpenAI failed: %s", e)
-        return None
+    content, _provider = await complete_chat(
+        messages=[{"role": "user", "content": prompt}],
+        task="summary",
+        temperature=0.78,
+        max_tokens=350,
+    )
+    return content
 
 
 # ─────────────────────────────────────────────
