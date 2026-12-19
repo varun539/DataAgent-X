@@ -13,6 +13,7 @@ interface AICopilotProps {
   plan?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
+  externalPrompt?: { id: number; text: string } | null;
 }
 
 interface ChatMessage {
@@ -283,12 +284,14 @@ function CopilotUI({
   onQAUpdate,
   onUpgradeClick,
   listenForAsk = false,
+  externalPrompt,
 }: {
   report: CopilotReport;
   reportId?: string;
   onQAUpdate?: (qa: QAItem[]) => void;
   onUpgradeClick?: () => void;
   listenForAsk?: boolean;
+  externalPrompt?: { id: number; text: string } | null;
 }) {
   const [message,  setMessage]  = useState("");
   const [loading,  setLoading]  = useState(false);
@@ -741,6 +744,14 @@ function CopilotUI({
     setPersistenceError("");
   };
 
+
+  useEffect(() => {
+    if (externalPrompt?.text) {
+      void sendMessage(externalPrompt.text);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalPrompt?.id]);
+
   return (
     <section
       aria-label="AI Business Copilot"
@@ -916,7 +927,7 @@ function CopilotUI({
   );
 }
 
-export default function AICopilot({ report, reportId, plan = "free", onQAUpdate, onUpgradeClick }: AICopilotProps) {
+export default function AICopilot({ report, reportId, plan = "free", onQAUpdate, onUpgradeClick, externalPrompt }: AICopilotProps) {
   const isLocked = plan === "free";
 
   if (isLocked) {
@@ -936,6 +947,7 @@ export default function AICopilot({ report, reportId, plan = "free", onQAUpdate,
     <CopilotUI
       report={report}
       reportId={reportId}
+      externalPrompt={externalPrompt}
       onQAUpdate={onQAUpdate}
       onUpgradeClick={onUpgradeClick}
       listenForAsk

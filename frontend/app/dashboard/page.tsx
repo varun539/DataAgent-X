@@ -547,6 +547,11 @@ export default function Dashboard() {
   const healthStatus     = healthScore >= 75 ? "Healthy" : healthScore >= 50 ? "Moderate Risk" : "Critical";
   const [userPlan,     setUserPlan]     = useState("free");
   const [showUpgrade,  setShowUpgrade]  = useState(false);
+  const [copilotPrompt, setCopilotPrompt] = useState<{ id: number; text: string } | null>(null);
+  const handleAskCopilot = (prompt: string) => {
+    setCopilotPrompt({ id: Date.now(), text: prompt });
+    document.getElementById("ai-copilot-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const currency =
     selectedReport?.revenue?.currency?.trim() ||
     selectedReport?.currency?.trim() ||
@@ -2316,6 +2321,7 @@ export default function Dashboard() {
                 churnRisk={churnRisk}
                 isPro={userPlan === "pro"}
                 onUpgrade={() => setShowUpgrade(true)}
+                onAskCopilot={handleAskCopilot}
               />
 
               <ExecutiveSummary
@@ -2478,14 +2484,17 @@ export default function Dashboard() {
 
               {/* 8. AI Copilot */}
               <div id="ai-copilot" className="scroll-mt-24" />
+              <div id="ai-copilot-section">
               <AICopilot
                 key={selectedReport.session_id || selectedReport.id || "selected-report"}
                 report={selectedReport}
                 reportId={selectedReport.id || selectedReport.session_id || ""}
                 plan={userPlan}
                 onQAUpdate={(qa) => setSavedQA(qa)}
+                externalPrompt={copilotPrompt}
                 onUpgradeClick={() => setShowUpgrade(true)}
               />
+              </div>
             </motion.div>
           )}
         </div>
