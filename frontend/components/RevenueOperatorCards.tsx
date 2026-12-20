@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { createClient } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
 
 interface RevenueOperatorCardsProps {
   report: Record<string, any> | null | undefined;
@@ -122,7 +122,6 @@ export default function RevenueOperatorCards({
     setDraft(null);
 
     try {
-      const supabase = createClient();
       const {
         data: { session },
       } = await supabase.auth.getSession();
