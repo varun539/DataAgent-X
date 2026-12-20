@@ -23,6 +23,7 @@ from app.routers.upload import router as upload_router
 from app.routers.export import router as export_router
 from app.routers.billing import router as billing_router
 from app.routers.referrals import router as referrals_router
+from app.routers.winback import router as winback_router
 
 from app.cron.scheduler import start_scheduler, stop_scheduler
 
@@ -250,3 +251,4 @@ app.include_router(shopify_router, prefix="/shopify", tags=["Shopify"])
 app.include_router(export_router, prefix="/export", tags=["Export"])
 app.include_router(billing_router, prefix="/billing", tags=["Billing"])
 app.include_router(referrals_router, prefix="/referrals", tags=["Referrals"])
+app.include_router(winback_router, prefix="/winback", tags=["Winback"])
