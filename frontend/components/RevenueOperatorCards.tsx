@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   Crown,
+  Download,
   Loader2,
   Lock,
   Mail,
@@ -66,6 +67,7 @@ export default function RevenueOperatorCards({
   const [draftLoading, setDraftLoading] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [draft, setDraft] = useState<WinbackDraft | null>(null);
+  const [csvDownloading, setCsvDownloading] = useState(false);
 
   if (!report) return null;
 
@@ -162,6 +164,43 @@ export default function RevenueOperatorCards({
     }
   };
 
+  const handleDownloadCsv = async () => {
+    const reportId = report?.id;
+    if (!reportId) return;
+    setCsvDownloading(true);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) {
+        throw new Error("Please sign in again to download the CSV.");
+      }
+      const res = await fetch(`${API_BASE}/export/risky-csv/${reportId}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.detail || `Failed to download CSV (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `risky-customers-${String(reportId).slice(0, 8)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      console.error(err?.message || "Could not download CSV.");
+    } finally {
+      setCsvDownloading(false);
+    }
+  };
+
   return (
     <>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -253,6 +292,15 @@ export default function RevenueOperatorCards({
               Prioritize segments
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            disabled={csvDownloading || !report?.id}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {csvDownloading ? "Downloading…" : "Download CSV"}
+          </button>
         </div>
 
         {/* Card 3: VIP & 1-Click Win-Back Agent (Pro) */}

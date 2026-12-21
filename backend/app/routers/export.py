@@ -1,5 +1,7 @@
+import csv
 import io
 import logging
+import math
 import re  
 from datetime import datetime
 from typing import List, Optional
@@ -120,6 +122,94 @@ def _section(elements, styles, title: str):
 # ─────────────────────────────────────────────
 # PDF EXPORT — GET (no Q&A)
 # ─────────────────────────────────────────────
+
+@router.get("/risky-csv/{report_id}")
+@limiter.limit("10/minute")
+async def export_risky_csv(
+    request: Request,
+    report_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+):
+    try:
+        supabase = get_supabase_admin()
+        response = (
+            supabase.table("reports")
+            .select("*")
+            .eq("id", report_id)
+            .eq("user_id", current_user_id)
+            .limit(1)
+            .execute()
+        )
+        rows = response.data or []
+        if not rows:
+            raise HTTPException(status_code=404, detail="Report not found")
+
+        report = rows[0].get("report_data") or {}
+        if not isinstance(report, dict):
+            report = {}
+
+        # Prefer the full private tracking store; fall back to embedded data
+        # for legacy reports that predate the risk_customer_tracking table.
+        records: list = []
+        try:
+            from app.services.risk_tracking import load_risk_tracking
+
+            records = load_risk_tracking(supabase, report_id, current_user_id) or []
+        except Exception:
+            records = []
+
+        if not records:
+            tracked = report.get("high_risk_customer_tracking")
+            if isinstance(tracked, list):
+                records = [r for r in tracked if isinstance(r, dict)]
+            else:
+                risky = (report.get("customer_segments") or {}).get("risky", []) or []
+                records = [r for r in risky if isinstance(r, dict)]
+
+        normalized: list = []
+        for r in records:
+            cid = str(r.get("id") or r.get("customer_id") or "").strip()
+            if not cid or cid.lower() == "unknown":
+                continue
+            try:
+                score = float(r.get("score", r.get("risk_score", 0)))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(score):
+                continue
+            raw_days = r.get("inactive_days")
+            try:
+                days = int(raw_days) if raw_days is not None else None
+            except (TypeError, ValueError, OverflowError):
+                days = None
+            reason = r.get("reason")
+            reason = str(reason) if reason is not None else ""
+            normalized.append((cid, score, days, reason))
+
+        normalized.sort(key=lambda item: item[1], reverse=True)
+
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(["customer_id", "risk_score", "inactive_days", "reason"])
+        for cid, score, days, reason in normalized:
+            writer.writerow([cid, score, days if days is not None else "", reason])
+
+        csv_text = buf.getvalue()
+        return StreamingResponse(
+            io.BytesIO(csv_text.encode("utf-8")),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition":
+                f'attachment; filename="risky-customers-{report_id[:8]}.csv"',
+            },
+        )
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Risky CSV export failed")
+        raise HTTPException(status_code=500, detail=f"Risky CSV export failed: {exc}")
+
 
 @router.get("/pdf/{report_id}")
 @limiter.limit("10/minute")
