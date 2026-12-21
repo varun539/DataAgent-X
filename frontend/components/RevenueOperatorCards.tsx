@@ -464,6 +464,22 @@ export default function RevenueOperatorCards({
             </div>
 
             <div className="mt-5 flex items-center justify-end gap-2 border-t border-zinc-800 pt-3">
+              {draft && !draftLoading && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText("email", `Subject: ${draft.subject}\n\n${draft.email_body}`)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20"
+                >
+                  {copiedKey === "email" ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedKey === "email" ? "Copied!" : "Copy Email"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleGenerateWinback}

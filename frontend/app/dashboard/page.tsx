@@ -27,6 +27,7 @@ import {
 
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
+import { SAMPLE_STORE_CSV } from "@/lib/sampleStoreData";
 
 
 
@@ -391,9 +392,10 @@ function ComparePanel({ current, previous, currency }: { current: AnalysisResult
 // ─────────────────────────────────────────────
 // EMPTY STATE
 // ─────────────────────────────────────────────
-function EmptyState({ onConnect, onFileSelect, hasStore }: {
+function EmptyState({ onConnect, onFileSelect, onTrySample, hasStore }: {
   onConnect: () => void;
   onFileSelect: (e: ChangeEvent<HTMLInputElement>) => void;
+  onTrySample?: () => void;
   hasStore: boolean;
 }) {
   return (
@@ -431,6 +433,15 @@ function EmptyState({ onConnect, onFileSelect, hasStore }: {
           <UploadCloud size={16} /> Upload CSV
           <input type="file" accept=".csv" className="hidden" onChange={onFileSelect} />
         </label>
+        {onTrySample && (
+          <button
+            type="button"
+            onClick={onTrySample}
+            className="flex items-center gap-2 px-6 py-3 bg-indigo-600 text-white font-bold rounded-xl hover:scale-105 transition-transform text-sm"
+          >
+            <Play size={16} /> Try Sample Store Data
+          </button>
+        )}
       </div>
 
       {!hasStore && (
@@ -1418,8 +1429,30 @@ export default function Dashboard() {
     }
   };
 
-  const analyzeFile = async () => {
-    if (!file || !userId) return;
+  const handleTrySampleData = async () => {
+    if (
+      !usageLoaded ||
+      trialExpired ||
+      accessLockedRef.current ||
+      userPlan === "free"
+    ) {
+      setShowUpgrade(true);
+      return;
+    }
+    const sampleFile = new File([SAMPLE_STORE_CSV], "sample-store-data.csv", {
+      type: "text/csv",
+    });
+    setNewAnalysisMode(true);
+    setFile(sampleFile);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    await analyzeFile(sampleFile);
+  };
+
+  const analyzeFile = async (overrideFile?: File) => {
+    const targetFile = overrideFile || file;
+    if (!targetFile || !userId) return;
 
     // Frontend guard for UX. Backend is still the authoritative access control.
     if (
@@ -1441,7 +1474,8 @@ export default function Dashboard() {
 
     try {
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", targetFile);
+      setFile(targetFile);
 
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 120000);
@@ -2118,7 +2152,7 @@ export default function Dashboard() {
               </label>
               {file && (
                 <button
-                  onClick={analyzeFile}
+                  onClick={() => { void analyzeFile(); }}
                   disabled={analyzing}
                   className="px-3 py-1.5 rounded-lg bg-white text-black text-[11px] font-black flex items-center gap-1.5 hover:bg-slate-200 disabled:opacity-50 transition-colors"
                 >
@@ -2262,6 +2296,7 @@ export default function Dashboard() {
             <EmptyState
               onConnect={connectShopify}
               onFileSelect={handleFileSelect}
+              onTrySample={handleTrySampleData}
               hasStore={hasConnectedStore}
             />
           ) : !selectedReport && newAnalysisMode ? (
@@ -2271,6 +2306,7 @@ export default function Dashboard() {
                 setNewAnalysisMode(true);
                 handleFileSelect(e);
               }}
+              onTrySample={handleTrySampleData}
               hasStore={hasConnectedStore}
             />
           ) : !selectedReport ? (
@@ -2306,6 +2342,7 @@ export default function Dashboard() {
                 <EmptyState
                   onConnect={connectShopify}
                   onFileSelect={handleFileSelect}
+                  onTrySample={handleTrySampleData}
                   hasStore={hasConnectedStore}
                 />
               )}
